@@ -20,7 +20,7 @@
 
 import type { Reader, Writer } from '@gibme/bytepack';
 import { Name } from '../';
-import { validateBufferLength } from '../../utils/validation';
+import { validateBufferLength, validateRDataConsumed } from '../../utils/validation';
 
 /**
  * Encoder for DNS CNAME (Canonical Name) resource records (Type 5).
@@ -42,9 +42,13 @@ export class CNAME {
     public static decode (reader: Reader): string {
         // Validate and read RDATA length
         validateBufferLength(reader, 2, 'CNAME RDATA length');
-        reader.uint16_t(true).toJSNumber(); // length, unused for compression-capable records
+        const rdataLength = reader.uint16_t(true).toJSNumber();
+        const rdataStart = reader.offset;
 
-        return Name.decode(reader);
+        const name = Name.decode(reader);
+
+        validateRDataConsumed(reader.offset - rdataStart, rdataLength, 'CNAME');
+        return name;
     }
 
     /**

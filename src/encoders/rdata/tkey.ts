@@ -20,7 +20,7 @@
 
 import { Reader, Writer } from '@gibme/bytepack';
 import { Name } from '../';
-import { validateBufferLength } from '../../utils/validation';
+import { validateBufferLength, validateRDataConsumed } from '../../utils/validation';
 
 /**
  * Encoder for DNS TKEY (Transaction Key) resource records (Type 249).
@@ -42,8 +42,13 @@ export class TKEY {
     public static decode (reader: Reader): TKEY.Record {
         // Validate and read RDATA length
         validateBufferLength(reader, 2, 'TKEY RDATA length');
-        reader.uint16_t(true).toJSNumber(); // length, unused for compression-capable records
+        const rdataLength = reader.uint16_t(true).toJSNumber();
+        const rdataStart = reader.offset;
 
+        // Decoder is Postel-permissive: accepts compressed names even though
+        // RFC 2930 §2 + RFC 3597 §4 say the algorithm name MUST NOT be
+        // compressed on emit. A reject mode would break legacy non-conformant
+        // relays.
         const algorithm = Name.decode(reader);
 
         const inception = reader.uint32_t(true).toJSNumber();
@@ -61,6 +66,8 @@ export class TKEY {
         const other_length = reader.uint16_t(true).toJSNumber();
 
         const other = reader.bytes(other_length);
+
+        validateRDataConsumed(reader.offset - rdataStart, rdataLength, 'TKEY');
 
         return {
             algorithm,
@@ -80,10 +87,12 @@ export class TKEY {
      * @param data - the TKEY record to encode
      * @param index - compression index for DNS name compression
      */
-    public static encode (writer: Writer, data: TKEY.Record, index: Name.CompressionIndex): void {
+    public static encode (writer: Writer, data: TKEY.Record): void {
         const temp = new Writer();
 
-        temp.bytes(Name.compress(data.algorithm ?? '', index, writer.length + 2));
+        // RFC 2930 §2 + RFC 3597 §4: TKEY is a post-RFC1035 type. The
+        // algorithm name MUST NOT be compressed.
+        Name.encode_uncompressed(temp, data.algorithm ?? '');
 
         temp.uint32_t(data.inception ?? 0, true);
 
@@ -93,13 +102,13 @@ export class TKEY {
 
         temp.uint16_t(data.error ?? 0, true);
 
-        temp.uint16_t(data.key.length ?? 0, true);
+        temp.uint16_t(data.key?.length ?? 0, true);
 
         temp.bytes(data.key ?? Buffer.alloc(0));
 
-        temp.uint16_t(data.other.length ?? 0, true);
+        temp.uint16_t(data.other?.length ?? 0, true);
 
-        temp.bytes(data.other);
+        temp.bytes(data.other ?? Buffer.alloc(0));
 
         writer.uint16_t(temp.length, true);
 

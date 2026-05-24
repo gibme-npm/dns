@@ -21,6 +21,34 @@
 import { Reader, Writer } from '@gibme/bytepack';
 import { validateBufferLength, createBoundedReader } from '../../utils/validation';
 
+// IANA "DS RR Type Digest Algorithms" registry. Length authority per code:
+//   1 = SHA-1     → 20 octets (RFC 3658 §2.4)
+//   2 = SHA-256   → 32 octets (RFC 4509 §2.2)
+//   4 = SHA-384   → 48 octets (RFC 6605 §2.2)
+// Code 3 (GOST R 34.11-94) is deprecated and intentionally not enforced
+// here. Unknown codes pass through without a length check so a future
+// digest-algorithm allocation does not break the codec.
+const DS_DIGEST_LENGTH: Readonly<Record<number, number>> = Object.freeze({
+    1: 20,
+    2: 32,
+    4: 48
+});
+
+const DS_DIGEST_RFC: Readonly<Record<number, string>> = Object.freeze({
+    1: 'RFC 3658 §2.4',
+    2: 'RFC 4509 §2.2',
+    4: 'RFC 6605 §2.2'
+});
+
+const validateDigestLength = (digestType: number, length: number): void => {
+    const expected = DS_DIGEST_LENGTH[digestType];
+    if (expected !== undefined && length !== expected) {
+        throw new Error(
+            `DS digest length must be ${expected} octets for digestType=${digestType} ` +
+            `per ${DS_DIGEST_RFC[digestType]} (got ${length})`);
+    }
+};
+
 /**
  * Encoder for DNS DS (Delegation Signer) resource records (Type 43).
  *
@@ -46,12 +74,14 @@ export class DS {
         // Create bounded reader for RDATA payload
         const rdataReader = createBoundedReader(reader, rdataLength, 'DS RDATA payload');
 
-        return {
-            keyTag: rdataReader.uint16_t(true).toJSNumber(),
-            algorithm: rdataReader.uint8_t().toJSNumber(),
-            digestType: rdataReader.uint8_t().toJSNumber(),
-            digest: rdataReader.unreadBuffer
-        };
+        const keyTag = rdataReader.uint16_t(true).toJSNumber();
+        const algorithm = rdataReader.uint8_t().toJSNumber();
+        const digestType = rdataReader.uint8_t().toJSNumber();
+        const digest = rdataReader.unreadBuffer;
+
+        validateDigestLength(digestType, digest.length);
+
+        return { keyTag, algorithm, digestType, digest };
     }
 
     /**
@@ -63,13 +93,18 @@ export class DS {
     public static encode (writer: Writer, data: DS.Record): void {
         const temp = new Writer();
 
+        const digestType = data.digestType ?? 0;
+        const digest = data.digest ?? Buffer.alloc(0);
+
+        validateDigestLength(digestType, digest.length);
+
         temp.uint16_t(data.keyTag ?? 0, true);
 
         temp.uint8_t(data.algorithm ?? 0);
 
-        temp.uint8_t(data.digestType ?? 0);
+        temp.uint8_t(digestType);
 
-        temp.bytes(data.digest ?? Buffer.alloc(0));
+        temp.bytes(digest);
 
         writer.uint16_t(temp.length, true);
 

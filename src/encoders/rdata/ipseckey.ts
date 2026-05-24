@@ -77,12 +77,10 @@ export class IPSECKEY {
      *
      * @param writer - the byte stream writer
      * @param data - the IPSECKEY record to encode
-     * @param index - compression index for DNS name compression
      */
     public static encode (
         writer: Writer,
-        data: Omit<IPSECKEY.Record, 'gatewayType'>,
-        index: Name.CompressionIndex
+        data: Omit<IPSECKEY.Record, 'gatewayType'>
     ): void {
         const temp = new Writer();
 
@@ -94,14 +92,7 @@ export class IPSECKEY {
 
         temp.uint8_t(data.algorithm ?? 0);
 
-        const gatewayBuffer = IPSECKEY.encode_gateway(
-            gatewayType,
-            gatewayValue,
-            index,
-            writer.length + temp.length + 2
-        );
-
-        temp.bytes(gatewayBuffer);
+        IPSECKEY.encode_gateway(temp, gatewayType, gatewayValue);
 
         temp.bytes(data.publicKey ?? Buffer.alloc(0));
 
@@ -124,6 +115,10 @@ export class IPSECKEY {
             case 3: {
                 const before = reader.unreadBytes;
 
+                // Decoder is Postel-permissive: accepts compressed names even
+                // though RFC 4025 §2.3 (RDATA Format - Gateway Type) says
+                // gateway type 3 MUST NOT be compressed on emit. A reject
+                // mode would break legacy non-conformant relays.
                 const gateway = Name.decode(reader);
 
                 const after = reader.unreadBytes;
@@ -150,20 +145,24 @@ export class IPSECKEY {
     }
 
     protected static encode_gateway (
+        writer: Writer,
         gatewayType: number,
-        gatewayValue: string,
-        index: Name.CompressionIndex,
-        positionOffset: number
-    ): Buffer {
+        gatewayValue: string
+    ): void {
         switch (gatewayType) {
             case 0:
-                return Buffer.alloc(0);
+                return;
             case 1:
-                return Buffer.from((new Address4(gatewayValue)).toArray());
+                writer.bytes(Buffer.from((new Address4(gatewayValue)).toArray()));
+                return;
             case 2:
-                return Buffer.from((new Address6(gatewayValue)).toUnsignedByteArray());
+                writer.bytes(Buffer.from((new Address6(gatewayValue)).toUnsignedByteArray()));
+                return;
             case 3:
-                return Name.compress(gatewayValue, index, positionOffset);
+                // RFC 4025 §2.3 (RDATA Format - Gateway Type): "The domain
+                // name MUST NOT be compressed."
+                Name.encode_uncompressed(writer, gatewayValue);
+                return;
             default:
                 throw new Error('Invalid gateway type');
         }

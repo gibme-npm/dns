@@ -81,6 +81,10 @@ export class HIP {
             // Validate we have at least 1 byte for name
             validateBufferLength(reader, 1, 'HIP rendezvous server name');
 
+            // Decoder is Postel-permissive: accepts compressed names even
+            // though RFC 8005 §5 + RFC 3597 §4 say rendezvous-server names
+            // MUST NOT be compressed on emit. A reject mode would break
+            // legacy non-conformant relays.
             rendezvousServers.push(Name.decode(reader));
 
             const after = reader.unreadBytes;
@@ -111,21 +115,23 @@ export class HIP {
      * @param data - the HIP record to encode
      * @param index - compression index for DNS name compression
      */
-    public static encode (writer: Writer, data: HIP.Record, index: Name.CompressionIndex): void {
+    public static encode (writer: Writer, data: HIP.Record): void {
         const temp = new Writer();
 
-        temp.uint8_t(data.hit.length ?? 0);
+        temp.uint8_t(data.hit?.length ?? 0);
 
         temp.uint8_t(data.publicKeyAlgorithm ?? 0);
 
-        temp.uint16_t(data.publicKey.length ?? 0, true);
+        temp.uint16_t(data.publicKey?.length ?? 0, true);
 
         temp.bytes(data.hit ?? Buffer.alloc(0));
 
         temp.bytes(data.publicKey ?? Buffer.alloc(0));
 
+        // RFC 8005 §5 + RFC 3597 §4: HIP is a post-RFC1035 type, so the
+        // rendezvous-server domain names MUST NOT be compressed.
         for (const server of data.rendezvousServers ?? []) {
-            temp.bytes(Name.compress(server, index, writer.length + temp.length + 2));
+            Name.encode_uncompressed(temp, server);
         }
 
         writer.uint16_t(temp.length, true);

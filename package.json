@@ -1,7 +1,7 @@
 {
   "name": "@gibme/dns",
-  "version": "22.0.0",
-  "description": "TypeScript DNS packet encoder/decoder with support for 46+ record types, DNSSEC, mDNS, UDP, TCP, DoT, and DoH",
+  "version": "22.1.1",
+  "description": "TypeScript DNS packet encoder/decoder. Transports: UDP, TCP, DNS-over-TLS (RFC 7858), DNS-over-HTTPS (RFC 8484). 46+ record types including DNSSEC, SVCB/HTTPS, and mDNS protocol primitives.",
   "keywords": [
     "dns",
     "dns-packet",
@@ -42,7 +42,7 @@
     "test": "yarn test:style && yarn test:typecheck && yarn test:units",
     "test:typecheck": "./node_modules/.bin/tsc --noEmit",
     "test:style": "yarn style",
-    "test:units": "node --import tsx --test --test-timeout 120000 test/test.ts",
+    "test:units": "node --import tsx --test --test-timeout 120000 test/test.ts test/test_spec_vectors.ts",
     "style": "./node_modules/.bin/eslint src/**/*.ts test/**/*.ts",
     "fix-style": "./node_modules/.bin/eslint --fix src/**/*.ts test/**/*.ts",
     "fix:style": "yarn fix-style",
@@ -66,7 +66,7 @@
   },
   "dependencies": {
     "@gibme/bytepack": "^22.0.1",
-    "ip-address": "^10.1.0"
+    "ip-address": "^10.2.0"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.5",

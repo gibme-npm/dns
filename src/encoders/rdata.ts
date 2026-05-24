@@ -76,7 +76,14 @@ export {
 };
 
 /**
- * Describes the interface for an RRDataEncoder
+ * Describes the interface for an RRDataEncoder.
+ *
+ * The `index` argument is supplied by the dispatcher for every encoder.
+ * Encoders that emit only RFC 3597 §4 compression-prohibited names (or no
+ * names at all) ignore the argument and may declare a shorter `encode`
+ * signature — TypeScript's structural typing accepts that assignment, but
+ * making `index` optional here would invert the variance and break the
+ * encoders that DO need it.
  */
 export type RRDataEncoder<RRDATA = any> = {
     type: Readonly<number>;

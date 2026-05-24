@@ -21,6 +21,21 @@
 import { Reader, Writer } from '@gibme/bytepack';
 import { validateBufferLength, createBoundedReader } from '../../utils/validation';
 
+// RFC 4255 §3.1.1 / §3.1.2: algorithm 0 and hash 0 are reserved.
+// Currently-defined algorithms (RFC 4255 / 6594 / 7479 / 8709) are 1-6 and
+// hashes are 1-2; future codepoint allocations are accepted without bounds
+// checks so a new algorithm/hash assignment doesn't break the codec.
+const validateSSHFPBounds = (algorithm: number, hash: number): void => {
+    if (algorithm === 0) {
+        throw new Error(
+            'SSHFP algorithm 0 is reserved per RFC 4255 §3.1.1');
+    }
+    if (hash === 0) {
+        throw new Error(
+            'SSHFP fingerprint type 0 is reserved per RFC 4255 §3.1.2');
+    }
+};
+
 /**
  * Encoder for DNS SSHFP (SSH Fingerprint) resource records (Type 44).
  *
@@ -46,9 +61,14 @@ export class SSHFP {
         // Create bounded reader for RDATA payload
         const rdataReader = createBoundedReader(reader, rdataLength, 'SSHFP RDATA payload');
 
+        const algorithm = rdataReader.uint8_t().toJSNumber();
+        const hash = rdataReader.uint8_t().toJSNumber();
+
+        validateSSHFPBounds(algorithm, hash);
+
         return {
-            algorithm: rdataReader.uint8_t().toJSNumber(),
-            hash: rdataReader.uint8_t().toJSNumber(),
+            algorithm,
+            hash,
             fingerprint: rdataReader.unreadBuffer
         };
     }
@@ -62,9 +82,14 @@ export class SSHFP {
     public static encode (writer: Writer, data: SSHFP.Record): void {
         const temp = new Writer();
 
-        temp.uint8_t(data.algorithm ?? 0);
+        const algorithm = data.algorithm ?? 0;
+        const hash = data.hash ?? 0;
 
-        temp.uint8_t(data.hash ?? 0);
+        validateSSHFPBounds(algorithm, hash);
+
+        temp.uint8_t(algorithm);
+
+        temp.uint8_t(hash);
 
         temp.bytes(data.fingerprint ?? Buffer.alloc(0));
 

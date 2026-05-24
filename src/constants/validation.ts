@@ -19,7 +19,7 @@
 // SOFTWARE.
 
 /**
- * DNS protocol validation limits and security constants
+ * DNS protocol validation limits.
  */
 
 /**
@@ -35,14 +35,15 @@ export const DNS_MAX_NAME_LENGTH = 255;
 export const DNS_MAX_LABEL_LENGTH = 63;
 
 /**
- * Maximum depth of name compression pointers to prevent compression bombs
- * This prevents malicious packets from causing excessive memory/CPU usage
+ * Maximum depth of name compression pointers traversed during decode.
+ * Pointer chains exceeding this depth raise POINTER_DEPTH_EXCEEDED.
  */
 export const DNS_MAX_POINTER_DEPTH = 16;
 
 /**
- * Maximum number of records in each packet section to prevent DoS attacks
- * This prevents packets claiming 65535 records from exhausting memory
+ * Maximum number of records permitted in each packet section. Wire-side
+ * u16 counts above this cap are rejected on decode and on the encode buffer
+ * getter. Implementation-defined; the protocol itself allows up to 65535.
  */
 export const DNS_MAX_SECTION_COUNT = 100;
 
@@ -70,10 +71,12 @@ export const DNS_MAX_STRING_LENGTH = 255;
 export const DNS_MIN_PACKET_SIZE = 12;
 
 /**
- * Maximum window number in type bitmap
- * RFC 4034 Section 4.1.2
+ * Exclusive upper bound on the type-bitmap Window Block Number
+ * (RFC 4034 §4.1.2). The window is encoded as a single octet, so accepted
+ * values are 0-255; this constant is compared with `>=` so a window equal
+ * to 256 is rejected.
  */
-export const DNS_MAX_TYPE_BITMAP_WINDOW = 256;
+export const DNS_MAX_TYPE_BITMAP_WINDOW_EXCLUSIVE = 256;
 
 /**
  * Minimum type bitmap window length
@@ -84,6 +87,24 @@ export const DNS_MIN_TYPE_BITMAP_LENGTH = 1;
  * Maximum type bitmap window length
  */
 export const DNS_MAX_TYPE_BITMAP_LENGTH = 32;
+
+/**
+ * RR type ids that represent pseudo-types (meta / query-only / EDNS / transaction
+ * RRs that do not appear in zone data). RFC 4034 §4.1.2 requires that bits
+ * representing these types MUST be clear in NSEC/NSEC3/CSYNC type bitmaps and
+ * MUST be ignored on read. Members:
+ *   41  OPT    (RFC 6891)
+ *   249 TKEY   (RFC 2930)
+ *   250 TSIG   (RFC 8945)
+ *   251 IXFR   (RFC 1995, query-only)
+ *   252 AXFR   (RFC 5936, query-only)
+ *   253 MAILB  (RFC 1035 §3.2.3, query-only)
+ *   254 MAILA  (RFC 1035 §3.2.3, query-only)
+ *   255 ANY/*  (RFC 1035 §3.2.3, query-only)
+ */
+export const DNS_PSEUDO_RTYPES: ReadonlySet<number> = new Set<number>([
+    41, 249, 250, 251, 252, 253, 254, 255
+]);
 
 /**
  * Error messages for validation failures
@@ -112,12 +133,50 @@ export const ValidationErrors = {
     RDATA_TOO_LONG: (length: number) =>
         `RDATA exceeds maximum length (max ${DNS_MAX_RDATA_LENGTH}, got ${length})`,
     INVALID_TYPE_BITMAP_WINDOW: (window: number) =>
-        `Type bitmap window number out of range (max ${DNS_MAX_TYPE_BITMAP_WINDOW}, got ${window})`,
+        'Type bitmap window number out of range ' +
+        `(max ${DNS_MAX_TYPE_BITMAP_WINDOW_EXCLUSIVE - 1}, got ${window})`,
+    TYPE_BITMAP_WINDOW_ORDER: (window: number, previous: number) =>
+        `FORMERR: type bitmap window ${window} not greater than previous window ${previous} ` +
+        '(RFC 4034 §4.1.2: blocks ordered by Window Block Number)',
     INVALID_TYPE_BITMAP_LENGTH: (length: number) =>
         'Type bitmap length out of range ' +
         `(must be ${DNS_MIN_TYPE_BITMAP_LENGTH}-${DNS_MAX_TYPE_BITMAP_LENGTH}, got ${length})`,
+    PSEUDO_TYPE_IN_BITMAP: (typeId: number) =>
+        `FORMERR: type bitmap contains pseudo-type ${typeId} ` +
+        '(RFC 4034 §4.1.2: bits representing pseudo-types MUST be clear)',
     ZERO_BYTE_CONSUMPTION: (context: string) =>
         `${context}: loop consumed zero bytes (potential infinite loop)`,
     PACKET_TOO_SMALL: (size: number) =>
-        `Packet too small (min ${DNS_MIN_PACKET_SIZE} bytes, got ${size})`
+        `Packet too small (min ${DNS_MIN_PACKET_SIZE} bytes, got ${size})`,
+    INVALID_RESPONSE_ID: (expected: number, received: number) =>
+        `Message received with invalid ID. Expected ${expected}; Received ${received}`,
+    INVALID_RESPONSE_QR: () =>
+        'Response QR bit is not set (RFC 1035 §4.1.1: message is a query, not a response).',
+    QUESTION_SECTION_MISMATCH: () =>
+        'Response question section does not match query (RFC 5452 §9.1).',
+    MALFORMED_RESPONSE: () =>
+        'Malformed response detected; could not decode.',
+    LABEL_NON_ASCII: (byte: number) =>
+        `Name label contains non-ASCII byte 0x${byte.toString(16).padStart(2, '0').toUpperCase()} (RFC 1035 §3.1)`,
+    OPT_MISPLACED: (section: 'answer' | 'authority') =>
+        `FORMERR: OPT RR in ${section} section ` +
+        '(RFC 6891 §6.1.1: OPT MUST appear only in the additional section)',
+    OPT_MULTIPLE: (count: number) =>
+        `FORMERR: multiple OPT RRs in DNS message per RFC 6891 §6.1.1 (got ${count})`,
+    TSIG_MISPLACED: (section: 'answer' | 'authority') =>
+        `FORMERR: TSIG RR in ${section} section ` +
+        '(RFC 8945 §5.2: TSIG MUST appear only as the last RR in the additional section)',
+    TSIG_NOT_LAST: (position: number, total: number) =>
+        `FORMERR: TSIG RR at position ${position} of ${total} in additional section ` +
+        '(RFC 6891 §6.1.1 / RFC 8945 §5.2: TSIG MUST be the last RR)',
+    TSIG_MULTIPLE: (count: number) =>
+        `FORMERR: multiple TSIG RRs in DNS message per RFC 8945 §5.2 (got ${count})`,
+    SIG0_MISPLACED: (section: 'answer' | 'authority') =>
+        `FORMERR: SIG(0) RR in ${section} section ` +
+        '(RFC 2931 §3.1: SIG(0) MUST appear only as the last RR in the additional section)',
+    SIG0_NOT_LAST: (position: number, total: number) =>
+        `FORMERR: SIG(0) RR at position ${position} of ${total} in additional section ` +
+        '(RFC 6891 §6.1.1 / RFC 2931 §3.1: SIG(0) MUST be the last RR)',
+    SIG0_MULTIPLE: (count: number) =>
+        `FORMERR: multiple SIG(0) RRs in DNS message per RFC 2931 §3.1 (got ${count})`
 };

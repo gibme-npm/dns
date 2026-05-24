@@ -19,13 +19,28 @@
 // SOFTWARE.
 
 import { Reader, Writer } from '@gibme/bytepack';
-import { DNS_MAX_STRING_LENGTH, ValidationErrors } from '../../constants/validation';
+import { String } from '../';
 import { validateBufferLength, createBoundedReader } from '../../utils/validation';
+// String.encode enforces RFC 1035 §3.3.14's 255-octet character-string cap
+// via DNS_MAX_STRING_LENGTH; AVC therefore inherits the same bound.
 
 /**
  * Encoder for DNS AVC (Application Visibility and Control) resource records (Type 258).
  *
- * Provides application visibility metadata.
+ * AVC strings are RFC 1035 §3.3 `<character-string>` values: length-prefixed
+ * sequences of arbitrary octets. The decoded record exposes two views:
+ *
+ * - `raw_buffers: Buffer[]` — the wire-format character-strings as raw octets
+ *   (bijective; preserves binary content per RFC 1035 §3.3 "treated as binary
+ *   information").
+ * - `raw: string[]` — the UTF-8 view of the same data; lossy for non-UTF-8
+ *   octets (`Buffer.toString('utf8')` replaces invalid sequences with
+ *   U+FFFD).
+ *
+ * The encoder accepts either an `AVC.Record` (preferring `raw_buffers` when
+ * present and non-empty, falling back to `raw` UTF-8 re-encoded) or a legacy
+ * `string[]` (UTF-8 encoded for backward compatibility with callers that
+ * predate the binary-fidelity surface).
  *
  * @see IANA experimental
  */
@@ -37,9 +52,9 @@ export class AVC {
      * Decodes an AVC record from the byte stream.
      *
      * @param reader - the byte stream reader
-     * @returns the decoded AVC strings
+     * @returns the decoded AVC record exposing both raw Buffer and UTF-8 views
      */
-    public static decode (reader: Reader): string[] {
+    public static decode (reader: Reader): AVC.Record {
         // Validate and read RDATA length
         validateBufferLength(reader, 2, 'AVC RDATA length');
         const length = reader.uint16_t(true).toJSNumber();
@@ -47,47 +62,46 @@ export class AVC {
         // Create bounded reader for RDATA payload
         const temp = createBoundedReader(reader, length, 'AVC RDATA payload');
 
-        const strings: string[] = [];
+        const raw_buffers: Buffer[] = [];
+        const raw: string[] = [];
 
         while (temp.unreadBytes > 0) {
-            // Validate buffer has string length byte
-            validateBufferLength(temp, 1, 'AVC string length');
-            const str_length = temp.uint8_t().toJSNumber();
+            const bytes = String.decode(temp);
 
-            // Validate string length
-            if (str_length > DNS_MAX_STRING_LENGTH) {
-                throw new Error(ValidationErrors.STRING_TOO_LONG(str_length));
-            }
-
-            // Validate buffer has string data
-            validateBufferLength(temp, str_length, 'AVC string data');
-
-            // FIX: Read from temp (bounded reader), not from reader (original buffer)
-            strings.push(temp.bytes(str_length).toString('utf8'));
+            raw_buffers.push(bytes);
+            raw.push(bytes.toString('utf8'));
         }
 
-        return strings;
+        return { raw, raw_buffers };
     }
 
     /**
      * Encodes an AVC record into the byte stream.
      *
+     * Prefers `data.raw_buffers` when present and non-empty (bijective
+     * RFC 1035 §3.3 representation). Otherwise UTF-8 encodes `data.raw`.
+     * Accepts a legacy plain `string[]` for backward compatibility.
+     *
      * @param writer - the byte stream writer
-     * @param data - the AVC text strings
+     * @param data - the AVC record (or legacy string-list form) to encode
      */
-    public static encode (writer: Writer, data: string[]): void {
+    public static encode (writer: Writer, data: AVC.Record | string[]): void {
         const temp = new Writer();
 
-        for (const str of data) {
-            const buffer = Buffer.from(str, 'utf8');
+        let entries: Buffer[];
 
-            if (buffer.length > 255) {
-                throw new Error('AVC string exceeds maximum length of 255 bytes');
-            }
+        if (Array.isArray(data)) {
+            entries = data.map(s => Buffer.from(s, 'utf8'));
+        } else if (Array.isArray(data.raw_buffers) && data.raw_buffers.length > 0) {
+            entries = data.raw_buffers;
+        } else if (Array.isArray(data.raw) && data.raw.length > 0) {
+            entries = data.raw.map(s => Buffer.from(s, 'utf8'));
+        } else {
+            entries = [];
+        }
 
-            temp.uint8_t(buffer.length);
-
-            temp.bytes(buffer);
+        for (const entry of entries) {
+            String.encode(temp, entry);
         }
 
         writer.uint16_t(temp.length, true);
@@ -97,5 +111,21 @@ export class AVC {
 }
 
 export namespace AVC {
-    export type Record = string[];
+    /**
+     * Decoded AVC record data.
+     *
+     * `raw_buffers` carries the wire-format character-strings as raw
+     * octets in order — bijective per RFC 1035 §3.3. `raw` is the UTF-8
+     * view of the same data and is lossy for non-UTF-8 octets.
+     */
+    export type Record = {
+        /** RFC 1035 §3.3 raw character-strings — UTF-8 view. Lossy for
+         *  non-UTF-8 octets (replaced with U+FFFD on decode). */
+        raw: string[];
+        /** RFC 1035 §3.3 raw character-strings — bijective Buffer view.
+         *  Optional on construction; populated by the decoder. When set
+         *  and non-empty, the encoder writes these bytes verbatim and
+         *  ignores `raw`. */
+        raw_buffers?: Buffer[];
+    };
 }

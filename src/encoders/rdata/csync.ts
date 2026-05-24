@@ -20,7 +20,7 @@
 
 import { Reader, Writer } from '@gibme/bytepack';
 import { TypeBitMap } from '../';
-import { RType, RTYPE } from '../../types';
+import { RTYPE } from '../../types';
 import { validateBufferLength, createBoundedReader } from '../../utils/validation';
 
 /**
@@ -52,12 +52,12 @@ export class CSYNC {
 
         const flags = rdataReader.uint16_t(true).toJSNumber();
 
-        const types = TypeBitMap.decode(new Reader(rdataReader.unreadBuffer));
+        const types = TypeBitMap.decodeAsRTypes(new Reader(rdataReader.unreadBuffer));
 
         return {
             serial,
             flags,
-            types: types.map(type => new RType(type).name)
+            types
         };
     }
 
@@ -74,7 +74,7 @@ export class CSYNC {
 
         temp.uint16_t(data.flags ?? 0, true);
 
-        TypeBitMap.encode(temp, (data.types ?? []).map(type => new RType(type).id));
+        TypeBitMap.encodeRTypes(temp, data.types ?? new Set<RTYPE>());
 
         writer.uint16_t(temp.length, true);
 
@@ -88,7 +88,14 @@ export namespace CSYNC {
         serial: number;
         /** CSYNC flags (bit 0: immediate, bit 1: SOA minimum) */
         flags: number;
-        /** Bitmap of record types to synchronize */
-        types: RTYPE[];
+        /**
+         * Set of record types to synchronize.
+         *
+         * Wire format encodes a bitmap (RFC 4034 Section 4.1.2), so the
+         * set is unordered and decoded results are returned in ascending
+         * numeric order regardless of the order in which they were
+         * originally encoded.
+         */
+        types: Set<RTYPE>;
     }
 }

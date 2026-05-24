@@ -20,7 +20,7 @@
 
 import { Reader, Writer } from '@gibme/bytepack';
 import { Name } from '../';
-import { validateBufferLength } from '../../utils/validation';
+import { validateBufferLength, validateRDataConsumed } from '../../utils/validation';
 
 /**
  * Encoder for DNS MX (Mail Exchange) resource records (Type 15).
@@ -42,15 +42,19 @@ export class MX {
     public static decode (reader: Reader): MX.Record {
         // Validate and read RDATA length
         validateBufferLength(reader, 2, 'MX RDATA length');
-        reader.uint16_t(true).toJSNumber(); // length, unused for compression-capable records
+        const rdataLength = reader.uint16_t(true).toJSNumber();
+        const rdataStart = reader.offset;
 
         // Validate minimum fields are available
         validateBufferLength(reader, 2, 'MX preference field');
 
-        return {
+        const record = {
             preference: reader.uint16_t(true).toJSNumber(),
             exchange: Name.decode(reader)
         };
+
+        validateRDataConsumed(reader.offset - rdataStart, rdataLength, 'MX');
+        return record;
     }
 
     /**
@@ -65,7 +69,7 @@ export class MX {
 
         temp.uint16_t(data.preference ?? 0, true);
 
-        temp.bytes(Name.compress(data.exchange ?? '', index, temp.length + 4));
+        temp.bytes(Name.compress(data.exchange ?? '', index, writer.length + temp.length + 2));
 
         writer.uint16_t(temp.length, true);
 

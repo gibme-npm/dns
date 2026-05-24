@@ -21,7 +21,7 @@
 import { Reader, Writer } from '@gibme/bytepack';
 import { Address4, Address6 } from 'ip-address';
 import { Name } from '../';
-import { validateBufferLength } from '../../utils/validation';
+import { validateBufferLength, validateRDataConsumed } from '../../utils/validation';
 
 /**
  * Encoder for DNS AMTRELAY (Automatic Multicast Tunneling Relay) resource records (Type 260).
@@ -43,7 +43,8 @@ export class AMTRELAY {
     public static decode (reader: Reader): AMTRELAY.Record {
         // Validate and read RDATA length
         validateBufferLength(reader, 2, 'AMTRELAY RDATA length');
-        reader.uint16_t(true).toJSNumber(); // length, unused for compression-capable records
+        const rdataLength = reader.uint16_t(true).toJSNumber();
+        const rdataStart = reader.offset;
 
         // Validate minimum fields are available
         validateBufferLength(reader, 2, 'AMTRELAY fixed fields');
@@ -58,6 +59,8 @@ export class AMTRELAY {
 
         const relay = AMTRELAY.decode_relay(reader, type);
 
+        validateRDataConsumed(reader.offset - rdataStart, rdataLength, 'AMTRELAY');
+
         return {
             precedence,
             discoveryOptional,
@@ -70,9 +73,8 @@ export class AMTRELAY {
      *
      * @param writer - the byte stream writer
      * @param data - the AMTRELAY record to encode
-     * @param index - compression index for DNS name compression
      */
-    public static encode (writer: Writer, data: AMTRELAY.Record, index: Name.CompressionIndex): void {
+    public static encode (writer: Writer, data: AMTRELAY.Record): void {
         const temp = new Writer();
 
         temp.uint8_t(data.precedence ?? 0);
@@ -83,27 +85,31 @@ export class AMTRELAY {
 
         temp.uint8_t(flags);
 
-        const relayBuffer = AMTRELAY.encode_relay(
-            relayType,
-            relayValue,
-            index,
-            writer.length + temp.length + 2
-        );
-
-        temp.bytes(relayBuffer);
+        AMTRELAY.encode_relay(temp, relayType, relayValue);
 
         writer.uint16_t(temp.length, true);
 
         writer.bytes(temp.buffer);
     }
 
-    protected static decode_relay (reader: Reader, type: number): string {
+    // RFC 8777 §4.2.3 (Relay Type field):
+    //   0  No relay is present (zero-length relay field)
+    //   1  Relay is a 4-byte IPv4 address
+    //   2  Relay is a 16-byte IPv6 address
+    //   3  Relay is a wire-encoded domain name
+    protected static decode_relay (reader: Reader, type: number): string | undefined {
         switch (type) {
             case 0:
-                return Address4.fromHex(reader.bytes(4).toString('hex')).address;
+                return undefined;
             case 1:
-                return Address6.fromUnsignedByteArray([...reader.bytes(16)]).address;
+                return Address4.fromHex(reader.bytes(4).toString('hex')).address;
             case 2:
+                return Address6.fromUnsignedByteArray([...reader.bytes(16)]).address;
+            case 3:
+                // Decoder is Postel-permissive: accepts compressed names even
+                // though RFC 8777 §4 says relay type 3 MUST NOT be compressed
+                // on emit. A reject mode would break legacy non-conformant
+                // relays.
                 return Name.decode(reader);
             default:
                 throw new Error('Unsupported relay type');
@@ -112,31 +118,37 @@ export class AMTRELAY {
 
     protected static determine_relay_type (relay?: string): [number, string] {
         if (!relay) {
-            return [-1, ''];
+            return [0, ''];
         }
 
         if (Address4.isValid(relay)) {
-            return [0, relay];
-        } else if (Address6.isValid(relay)) {
             return [1, relay];
+        } else if (Address6.isValid(relay)) {
+            return [2, relay];
         }
 
-        return [2, relay];
+        return [3, relay];
     }
 
     protected static encode_relay (
+        writer: Writer,
         relayType: number,
-        relayValue: string,
-        index: Name.CompressionIndex,
-        positionOffset: number
-    ): Buffer {
+        relayValue: string
+    ): void {
         switch (relayType) {
             case 0:
-                return Buffer.from((new Address4(relayValue)).toArray());
+                return;
             case 1:
-                return Buffer.from((new Address6(relayValue)).toUnsignedByteArray());
+                writer.bytes(Buffer.from((new Address4(relayValue)).toArray()));
+                return;
             case 2:
-                return Name.compress(relayValue, index, positionOffset);
+                writer.bytes(Buffer.from((new Address6(relayValue)).toUnsignedByteArray()));
+                return;
+            case 3:
+                // RFC 8777 §4.2.4: "For the reasons given in Section 4 of
+                // RFC 3597, compression MUST NOT be used."
+                Name.encode_uncompressed(writer, relayValue);
+                return;
             default:
                 throw new Error('Unsupported relay type');
         }
@@ -149,7 +161,8 @@ export namespace AMTRELAY {
         precedence: number;
         /** Discovery optional bit */
         discoveryOptional: boolean;
-        /** The relay address or domain name */
-        relay: string;
+        /** The relay address or domain name. Omitted when relay-type is 0
+         *  (no relay) per RFC 8777 §4.2.3. */
+        relay?: string;
     };
 }

@@ -34,6 +34,25 @@ export class CAA {
     public static readonly type: number = 257;
     public static readonly ISSUER_CRITICAL = 1 << 7;
 
+    // RFC 8659 §4.1: "Tags MAY contain ASCII characters 'a' through 'z',
+    // 'A' through 'Z', and the numbers 0 through 9. Tags MUST NOT contain
+    // any other characters." Strict on both decode and encode to close the
+    // CA-policy bypass surface (NUL truncation, semicolon injection).
+    private static validateTagCharset (tag: Buffer): void {
+        for (let i = 0; i < tag.length; i++) {
+            const b = tag[i];
+            const isDigit = b >= 0x30 && b <= 0x39;
+            const isUpper = b >= 0x41 && b <= 0x5A;
+            const isLower = b >= 0x61 && b <= 0x7A;
+            if (!isDigit && !isUpper && !isLower) {
+                throw new Error(
+                    'CAA tag MUST contain only [A-Za-z0-9] per ' +
+                    `RFC 8659 §4.1 (got 0x${b.toString(16).padStart(2, '0')} ` +
+                    `at position ${i})`);
+            }
+        }
+    }
+
     /**
      * Decodes a CAA record from the byte stream.
      *
@@ -50,14 +69,33 @@ export class CAA {
 
         const flags = rdataReader.uint8_t().toJSNumber();
 
-        const tag = String.decode(rdataReader);
+        // Hold the raw tag bytes so the length + charset checks see the
+        // exact octets (NUL, 0xFF) rather than the lossy UTF-8 view.
+        const tagBuffer = String.decode(rdataReader);
 
-        const value = rdataReader.unreadBuffer.toString('utf8');
+        if (tagBuffer.length < 1 || tagBuffer.length > 255) {
+            throw new Error(
+                `CAA tag length must be 1-255 octets per RFC 8659 §4.1 (got ${tagBuffer.length})`);
+        }
+
+        CAA.validateTagCharset(tagBuffer);
+
+        // The §4.1 charset is a strict subset of ASCII, so the UTF-8 view
+        // is exact once the charset check has passed.
+        const tag = tagBuffer.toString('utf8');
+
+        // RFC 8659 §4.2: value semantics depend on tag. For unknown tags
+        // the value is opaque octets; preserve the bytes verbatim in
+        // value_raw so the decode/encode round-trip is bijective. The
+        // UTF-8 view is offered alongside for the common ASCII case.
+        const value_raw = rdataReader.unreadBuffer;
+        const value = value_raw.toString('utf8');
 
         return {
             flags,
             tag,
             value,
+            value_raw,
             issuerCritical: !!(flags & CAA.ISSUER_CRITICAL)
         };
     }
@@ -81,9 +119,21 @@ export class CAA {
 
         temp.uint8_t(flags);
 
-        String.encode(temp, data.tag ?? '');
+        const tagBuffer = Buffer.from(data.tag ?? '', 'utf8');
 
-        temp.bytes(Buffer.from(data.value ?? '', 'utf8'));
+        if (tagBuffer.length < 1 || tagBuffer.length > 255) {
+            throw new Error(
+                `CAA tag length must be 1-255 octets per RFC 8659 §4.1 (got ${tagBuffer.length})`);
+        }
+
+        CAA.validateTagCharset(tagBuffer);
+
+        String.encode(temp, tagBuffer);
+
+        // Prefer the value_raw Buffer companion (lossless RFC 8659 §4.2
+        // opaque value bytes) when present; otherwise fall back to the
+        // UTF-8 view.
+        temp.bytes(data.value_raw ?? Buffer.from(data.value ?? '', 'utf8'));
 
         writer.uint16_t(temp.length, true);
 
@@ -95,10 +145,27 @@ export namespace CAA {
     export type Record = {
         /** CAA flags byte */
         flags: number;
-        /** The property tag (e.g. issue, issuewild, iodef) */
+        /** The property tag (e.g. issue, issuewild, iodef).
+         *  Matching is case-insensitive per RFC 8659 §4.1. */
         tag: string;
-        /** The property value */
+        /** The property value. UTF-8 view of `value_raw`; lossy for
+         *  non-UTF-8 octets (replaced with U+FFFD on decode).
+         *
+         *  Per RFC 8659 §4.1 the wire-level value is an opaque octet
+         *  sequence; §4.2 defines tag-specific sub-formats (ABNF
+         *  `value = *(%x21-3A / %x3C-7E)` for `issue`/`issuewild`,
+         *  URI per RFC 3986 for `iodef`). The codec does NOT enforce
+         *  §4.2 sub-formats; callers consuming this field for known
+         *  tags MUST validate against the relevant sub-format before
+         *  treating the bytes as CA-policy input (defense-in-depth:
+         *  the §4.2 charset excludes NUL, control, and high-bit
+         *  octets). */
         value: string;
+        /** Optional lossless Buffer view of the property value
+         *  (RFC 8659 §4.1 opaque octets). When set, the encoder
+         *  writes these bytes verbatim and ignores `value`. Same
+         *  §4.2 caller validation obligation as `value` applies. */
+        value_raw?: Buffer;
         /** Whether the issuer critical flag is set */
         issuerCritical: boolean;
     }

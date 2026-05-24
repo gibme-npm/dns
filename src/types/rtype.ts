@@ -219,6 +219,8 @@ export class RType {
     public static readonly NAME_TO_ID: Map<RTYPE, number> = new Map(Array.from(RType.ID_TO_NAME.entries())
         .map(([id, name]) => [name, id]));
 
+    private static readonly UNKNOWN_NAME_RE = /^UNKNOWN\.(\d+)$/;
+
     /** The numeric IANA type identifier */
     public readonly id: number;
     /** The string name of the resource record type */
@@ -274,13 +276,19 @@ export class RType {
 
         if (RType.NAME_TO_ID.has(name)) return RType.NAME_TO_ID.get(name)!;
 
-        if (name.startsWith('UNKNOWN.')) {
-            const [, id] = name.split('.');
+        // RFC 1035 §3.2.2 / RFC 6895 §3.2: type 0 is Reserved. The
+        // "UNKNOWN.<n>" suffix carries a numeric type id; a malformed
+        // suffix (empty, non-numeric, scientific notation) cannot be
+        // silently mapped to 0 — that would leak the Reserved sentinel
+        // and hide the caller's typo. Both this branch and the no-prefix
+        // branch below surface the bad input via a thrown error.
+        const unknownMatch = RType.UNKNOWN_NAME_RE.exec(name);
 
-            return parseInt(id, 10) || 0;
+        if (unknownMatch) {
+            return parseInt(unknownMatch[1], 10);
         }
 
-        return 0;
+        throw new Error(`Unknown RTYPE name: ${name}`);
     }
 
     /**

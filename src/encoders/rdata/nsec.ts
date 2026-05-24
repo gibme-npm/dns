@@ -20,8 +20,8 @@
 
 import { Reader, Writer } from '@gibme/bytepack';
 import { Name, TypeBitMap } from '../';
-import { RTYPE, RType } from '../../types';
-import { validateBufferLength } from '../../utils/validation';
+import { RTYPE } from '../../types';
+import { validateBufferLength, validateNonNegativeLength } from '../../utils/validation';
 
 /**
  * Encoder for DNS NSEC (Next Secure) resource records (Type 47).
@@ -43,16 +43,28 @@ export class NSEC {
     public static decode (reader: Reader): NSEC.Record {
         // Validate and read RDATA length
         validateBufferLength(reader, 2, 'NSEC RDATA length');
-        reader.uint16_t(true).toJSNumber(); // length, unused for compression-capable records
+        const rdataLength = reader.uint16_t(true).toJSNumber();
+        const rdataStart = reader.offset;
 
+        // nextDomain is decoded against the OUTER reader so compression
+        // pointers (RFC 1035 §4.1.4) can resolve to anywhere in the
+        // packet. RFC 4034 §6.2 deprecates compression for NSEC owner
+        // names but real-world packets and historical implementations
+        // still emit them, so we permit it here.
         const nextDomain = Name.decode(reader);
 
-        // Remaining bytes are the type bitmap
-        const types = TypeBitMap.decode(reader);
+        // Bound the type bitmap to the RDATA boundary per RFC 4034
+        // §4.1.2 — TypeBitMap.decode loops while unreadBytes > 0 and
+        // would otherwise consume bytes from the next RR.
+        const consumed = reader.offset - rdataStart;
+        const remaining = rdataLength - consumed;
+        validateNonNegativeLength(remaining, 'NSEC after nextDomain');
+
+        const types = TypeBitMap.decodeAsRTypes(new Reader(reader.bytes(remaining)));
 
         return {
             nextDomain,
-            types: types.map(type => new RType(type).name)
+            types
         };
     }
 
@@ -63,12 +75,14 @@ export class NSEC {
      * @param data - the NSEC record to encode
      * @param index - compression index for DNS name compression
      */
-    public static encode (writer: Writer, data: NSEC.Record, index: Name.CompressionIndex): void {
+    public static encode (writer: Writer, data: NSEC.Record): void {
         const temp = new Writer();
 
-        temp.bytes(Name.compress(data.nextDomain ?? '', index, writer.length + 2));
+        // RFC 4034 §4.1.1: "A sender MUST NOT use DNS name compression on the
+        // Next Domain Name field when transmitting an NSEC RR."
+        Name.encode_uncompressed(temp, data.nextDomain ?? '');
 
-        TypeBitMap.encode(temp, (data.types ?? []).map(type => new RType(type).id));
+        TypeBitMap.encodeRTypes(temp, data.types ?? new Set<RTYPE>());
 
         writer.uint16_t(temp.length, true);
 
@@ -80,7 +94,14 @@ export namespace NSEC {
     export type Record = {
         /** The next owner name in canonical ordering */
         nextDomain: string;
-        /** Bitmap of record types that exist at the NSEC owner name */
-        types: RTYPE[];
+        /**
+         * Set of record types that exist at the NSEC owner name.
+         *
+         * Wire format encodes a bitmap (RFC 4034 Section 4.1.2), so the
+         * set is unordered and decoded results are returned in ascending
+         * numeric order regardless of the order in which they were
+         * originally encoded.
+         */
+        types: Set<RTYPE>;
     }
 }

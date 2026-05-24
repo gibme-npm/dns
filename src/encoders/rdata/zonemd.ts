@@ -32,6 +32,9 @@ export class ZONEMD {
     /** IANA resource record type identifier */
     public static readonly type: number = 63;
 
+    /** RFC 8976 §2.2.4: "The Digest field MUST NOT be shorter than 12 octets." */
+    public static readonly MIN_DIGEST_LENGTH: number = 12;
+
     /**
      * Decodes a ZONEMD record from the byte stream.
      *
@@ -46,11 +49,28 @@ export class ZONEMD {
         // Create bounded reader for RDATA payload
         const rdataReader = createBoundedReader(reader, rdataLength, 'ZONEMD RDATA payload');
 
+        const serial = rdataReader.uint32_t(true).toJSNumber();
+
+        const scheme = rdataReader.uint8_t().toJSNumber();
+
+        const algorithm = rdataReader.uint8_t().toJSNumber();
+
+        const digest = rdataReader.unreadBuffer;
+
+        // RFC 8976 §2.2.4: "The Digest field MUST NOT be shorter than 12
+        // octets." Minimum 96-bit equivalent strength is required for the
+        // digest to carry verification value.
+        if (digest.length < ZONEMD.MIN_DIGEST_LENGTH) {
+            throw new Error(
+                'ZONEMD Digest field MUST NOT be shorter than 12 octets ' +
+                `per RFC 8976 §2.2.4 (got ${digest.length})`);
+        }
+
         return {
-            serial: rdataReader.uint32_t(true).toJSNumber(),
-            scheme: rdataReader.uint8_t().toJSNumber(),
-            algorithm: rdataReader.uint8_t().toJSNumber(),
-            digest: rdataReader.unreadBuffer
+            serial,
+            scheme,
+            algorithm,
+            digest
         };
     }
 
@@ -61,6 +81,16 @@ export class ZONEMD {
      * @param data - the ZONEMD record to encode
      */
     public static encode (writer: Writer, data: ZONEMD.Record): void {
+        // RFC 8976 §2.2.4: "The Digest field MUST NOT be shorter than 12
+        // octets."
+        const digestLength = data.digest?.length ?? 0;
+
+        if (digestLength < ZONEMD.MIN_DIGEST_LENGTH) {
+            throw new Error(
+                'ZONEMD Digest field MUST NOT be shorter than 12 octets ' +
+                `per RFC 8976 §2.2.4 (got ${digestLength})`);
+        }
+
         const temp = new Writer();
 
         temp.uint32_t(data.serial ?? 0, true);

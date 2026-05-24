@@ -35,6 +35,10 @@ export class Response extends Packet {
     ) {
         super(bufferOrParams);
 
-        this.type = 1;
+        // Preserve the wire QR bit on Buffer construction; only force the
+        // type when constructing from a parameter object (RFC 1035 §4.1.1).
+        if (!Buffer.isBuffer(bufferOrParams)) {
+            this.type = 1;
+        }
     }
 }

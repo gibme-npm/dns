@@ -18,8 +18,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-import type { Reader, Writer } from '@gibme/bytepack';
-import type { Name } from '../';
+import { Writer, type Reader } from '@gibme/bytepack';
+import { Name } from '../';
 import { MX } from './mx';
 
 /**
@@ -40,6 +40,10 @@ export class KX {
      * @returns the decoded KX record
      */
     public static decode (reader: Reader): KX.Record {
+        // Decoder is Postel-permissive: delegates to MX.decode (which accepts
+        // compressed names) even though RFC 2230 §3 + RFC 3597 §4 say the KX
+        // exchange name MUST NOT be compressed on emit. A reject mode would
+        // break legacy non-conformant relays.
         return MX.decode(reader) as KX.Record;
     }
 
@@ -48,10 +52,22 @@ export class KX {
      *
      * @param writer - the byte stream writer
      * @param data - the KX record to encode
-     * @param index - compression index for DNS name compression
      */
-    public static encode (writer: Writer, data: KX.Record, index: Name.CompressionIndex): void {
-        return MX.encode(writer, data, index);
+    public static encode (writer: Writer, data: KX.Record): void {
+        // RFC 2230 §3 + RFC 3597 §4: KX is a post-RFC1035 type, so the
+        // exchanger domain name MUST NOT be compressed. We therefore cannot
+        // delegate to MX.encode (which is RFC 1035 well-known and may
+        // compress); we encode KX directly with the same wire layout but
+        // an uncompressed exchanger name.
+        const temp = new Writer();
+
+        temp.uint16_t(data.preference ?? 0, true);
+
+        Name.encode_uncompressed(temp, data.exchange ?? '');
+
+        writer.uint16_t(temp.length, true);
+
+        writer.bytes(temp.buffer);
     }
 }
 

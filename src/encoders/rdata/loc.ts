@@ -48,17 +48,22 @@ export class LOC {
 
         const version = rdataReader.uint8_t().toJSNumber();
 
+        if (version !== 0) {
+            throw new Error(
+                `LOC version must be 0 per RFC 1876 §2 (got ${version})`);
+        }
+
         const size = rdataReader.uint8_t().toJSNumber();
 
         const horizontalPrecision = rdataReader.uint8_t().toJSNumber();
 
         const verticalPrecision = rdataReader.uint8_t().toJSNumber();
 
-        const latitude = rdataReader.uint32_t().toJSNumber();
+        const latitude = rdataReader.uint32_t(true).toJSNumber();
 
-        const longitude = rdataReader.uint32_t().toJSNumber();
+        const longitude = rdataReader.uint32_t(true).toJSNumber();
 
-        const altitude = rdataReader.uint32_t().toJSNumber();
+        const altitude = rdataReader.uint32_t(true).toJSNumber();
 
         return {
             version,
@@ -80,7 +85,14 @@ export class LOC {
     public static encode (writer: Writer, data: LOC.Record): void {
         const temp = new Writer();
 
-        temp.uint8_t(data.version ?? 0);
+        const version = data.version ?? 0;
+
+        if (version !== 0) {
+            throw new Error(
+                `LOC version must be 0 per RFC 1876 §2 (got ${version})`);
+        }
+
+        temp.uint8_t(version);
 
         temp.uint8_t(LOC.encode_precision(data.size ?? 0));
 
@@ -88,31 +100,39 @@ export class LOC {
 
         temp.uint8_t(LOC.encode_precision(data.verticalPrecision ?? 0));
 
-        temp.uint32_t(LOC.encode_latitude(data.latitude ?? 0));
+        // RFC 1876 §2 / RFC 1035 §3.4: 32-bit RDATA fields are network byte
+        // order (big-endian).
+        temp.uint32_t(LOC.encode_latitude(data.latitude ?? 0), true);
 
-        temp.uint32_t(LOC.encode_longitude(data.longitude ?? 0));
+        temp.uint32_t(LOC.encode_longitude(data.longitude ?? 0), true);
 
-        temp.uint32_t(LOC.encode_altitude(data.altitude ?? 0));
+        temp.uint32_t(LOC.encode_altitude(data.altitude ?? 0), true);
 
         writer.uint16_t(temp.length, true);
 
         writer.bytes(temp.buffer);
     }
 
+    /**
+     * RFC 1876 §2: latitude is a 32-bit unsigned integer in thousandths of
+     * an arc-second; 2^31 represents the equator, larger values north,
+     * smaller values south.
+     */
     protected static encode_latitude (latitude: number): number {
         latitude = Math.max(-90, Math.min(90, latitude));
 
-        const seconds = (latitude * 3600) + (90 * 3600);
-
-        return Math.round((seconds * 2147483648) / (180 * 3600));
+        return 0x80000000 + Math.round(latitude * 3600 * 1000);
     }
 
+    /**
+     * RFC 1876 §2: longitude is a 32-bit unsigned integer in thousandths of
+     * an arc-second; 2^31 represents the prime meridian, larger values east,
+     * smaller values west.
+     */
     protected static encode_longitude (longitude: number): number {
         longitude = Math.max(-180, Math.min(180, longitude));
 
-        const seconds = (longitude * 3600) + (180 * 3600);
-
-        return Math.round((seconds * 2147483648) / (360 * 3600));
+        return 0x80000000 + Math.round(longitude * 3600 * 1000);
     }
 
     protected static encode_altitude (altitude: number): number {
@@ -133,16 +153,14 @@ export class LOC {
         return 0x99;
     }
 
+    /** RFC 1876 §2: inverse of {@link LOC.encode_latitude}. */
     protected static decode_latitude (value: number): number {
-        const seconds = (value * (180 * 3600)) / 2147483648;
-
-        return (seconds - (90 * 3600)) / 3600;
+        return (value - 0x80000000) / (3600 * 1000);
     }
 
+    /** RFC 1876 §2: inverse of {@link LOC.encode_longitude}. */
     protected static decode_longitude (value: number): number {
-        const seconds = (value * (360 * 3600)) / 2147483648;
-
-        return (seconds - (180 * 3600)) / 3600;
+        return (value - 0x80000000) / (3600 * 1000);
     }
 
     protected static decode_altitude (value: number): number {

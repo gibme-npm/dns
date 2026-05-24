@@ -20,6 +20,11 @@
 
 import { Reader, Writer } from '@gibme/bytepack';
 import { validateBufferLength, createBoundedReader } from '../../utils/validation';
+import { validateCertAssocBounds } from './tlsa';
+
+// RFC 8162 §2: SMIMEA wire format and value spaces are the same as TLSA
+// (RFC 6698 §2.1.{1,2,3}); the bounds validator is shared.
+const SMIMEA_RFC = 'RFC 8162 §2 / RFC 6698 §2.1';
 
 /**
  * Encoder for DNS SMIMEA (S/MIME Certificate Association) resource records (Type 53).
@@ -46,10 +51,16 @@ export class SMIMEA {
         // Create bounded reader for RDATA payload
         const rdataReader = createBoundedReader(reader, rdataLength, 'SMIMEA RDATA payload');
 
+        const certificateUsage = rdataReader.uint8_t().toJSNumber();
+        const selector = rdataReader.uint8_t().toJSNumber();
+        const matchingType = rdataReader.uint8_t().toJSNumber();
+
+        validateCertAssocBounds('SMIMEA', SMIMEA_RFC, certificateUsage, selector, matchingType);
+
         return {
-            certificateUsage: rdataReader.uint8_t().toJSNumber(),
-            selector: rdataReader.uint8_t().toJSNumber(),
-            matchingType: rdataReader.uint8_t().toJSNumber(),
+            certificateUsage,
+            selector,
+            matchingType,
             certificateAssociationData: rdataReader.unreadBuffer
         };
     }
@@ -63,11 +74,17 @@ export class SMIMEA {
     public static encode (writer: Writer, data: SMIMEA.Record): void {
         const temp = new Writer();
 
-        temp.uint8_t(data.certificateUsage ?? 0);
+        const certificateUsage = data.certificateUsage ?? 0;
+        const selector = data.selector ?? 0;
+        const matchingType = data.matchingType ?? 0;
 
-        temp.uint8_t(data.selector ?? 0);
+        validateCertAssocBounds('SMIMEA', SMIMEA_RFC, certificateUsage, selector, matchingType);
 
-        temp.uint8_t(data.matchingType ?? 0);
+        temp.uint8_t(certificateUsage);
+
+        temp.uint8_t(selector);
+
+        temp.uint8_t(matchingType);
 
         temp.bytes(data.certificateAssociationData ?? Buffer.alloc(0));
 

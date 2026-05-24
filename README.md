@@ -4,7 +4,7 @@
 [![NPM](https://img.shields.io/npm/v/@gibme/dns)](https://www.npmjs.com/package/@gibme/dns)
 [![License](https://img.shields.io/npm/l/@gibme/dns)](https://github.com/gibme-npm/dns/blob/master/LICENSE)
 
-TypeScript DNS packet encoder/decoder with support for 46+ record types, DNSSEC, mDNS, UDP, TCP, DoT, and DoH.
+TypeScript DNS packet encoder/decoder. Transports: UDP, TCP (with truncation fallback), DNS-over-TLS (DoT, RFC 7858), DNS-over-HTTPS (DoH, RFC 8484). 46+ record types including DNSSEC and SVCB/HTTPS. Multicast DNS protocol primitives — see [`@gibme/mdns`](https://www.npmjs.com/package/@gibme/mdns) for the multicast transport.
 
 ## Documentation
 
@@ -28,14 +28,14 @@ npm install @gibme/dns
 
 ## Features
 
-- **Transport protocols**: UDP (unicast & multicast), TCP, DNS over TLS (DoT), DNS over HTTPS (DoH)
-- **Multicast DNS**: Full mDNS support with `qu` (unicast response) and `flush` (cache purge) bits
+- **Transport protocols**: UDP, TCP, DoT (RFC 7858), DoH (RFC 8484)
+- **mDNS protocol primitives**: `qu` (unicast response) and `flush` (cache purge) bits per RFC 6762; multicast socket binding is provided by the sister package [`@gibme/mdns`](https://www.npmjs.com/package/@gibme/mdns)
 - **46 record type encoders** plus an `Unsupported` fallback for unknown types
 - **DNSSEC support**: DNSKEY, DS, RRSIG, NSEC, NSEC3, NSEC3PARAM, CDS, CDNSKEY
+- **RFC 1035 §8 mailbox encoding**: SOA `rname` and RP `mbox` round-trip correctly even when the local part contains `.` (e.g. `first.last@example.com`) and even when name compression points at a shared domain suffix
 - **Name compression**: RFC 1035 pointer compression with cycle detection
-- **Security hardening**: Bounds checking, DoS prevention, protocol limit enforcement
 - **Automatic TCP fallback**: Transparently retries over TCP when a UDP response is truncated
-- **TypeScript**: Full type definitions with generics
+- **TypeScript**: Full type definitions with generics. NSEC/NSEC3/CSYNC `types` fields are `Set<RTYPE>` to reflect the bitmap's set semantics (RFC 4034 §4.1.2)
 
 ## Quick Start
 
@@ -64,9 +64,40 @@ if (response) {
 const [response, error] = await lookup(
     { type: 'MX', name: 'example.com' },
     {
-        host: '8.8.8.8',   // nameserver (default: '1.1.1.1')
-        port: 53,           // port (default: 53)
-        timeout: 5000       // per-query timeout in ms (default: 2000)
+        host: '8.8.8.8',           // nameserver (default: '1.1.1.1')
+        port: 53,                   // port (default depends on transport)
+        timeout: 5000,              // per-query timeout in ms (default: 2000)
+        transport: 'udp',           // 'udp' | 'tcp' | 'dot' | 'doh' (default: 'udp')
+        servername: 'cloudflare-dns.com', // SNI for DoT
+        url: 'https://1.1.1.1/dns-query', // explicit DoH endpoint
+        method: 'POST'              // DoH HTTP method ('GET' | 'POST', default: 'POST')
+    }
+);
+```
+
+#### DNS over TLS (DoT)
+
+```typescript
+const [response, error] = await lookup(
+    { type: 'A', name: 'example.com' },
+    {
+        host: '1.1.1.1',
+        port: 853,
+        transport: 'dot',
+        servername: 'cloudflare-dns.com'
+    }
+);
+```
+
+#### DNS over HTTPS (DoH)
+
+```typescript
+const [response, error] = await lookup(
+    { type: 'A', name: 'example.com' },
+    {
+        url: 'https://1.1.1.1/dns-query',
+        transport: 'doh',
+        method: 'POST'
     }
 );
 ```
@@ -194,23 +225,6 @@ socket.send(response.buffer);
 | DOA | 259 | Digital object architecture |
 | AMTRELAY | 260 | AMT relay discovery |
 | Unsupported | -- | Raw payload fallback for unknown types |
-
-## Security
-
-This library includes comprehensive security hardening to protect against malicious DNS packets. See [SECURITY.md](SECURITY.md) for full details.
-
-**Key Security Features:**
-- Buffer over-read protection with bounds checking
-- DoS prevention (section count limits, TCP message size validation)
-- Compression bomb protection (max depth: 16 levels)
-- Infinite loop detection in record parsing
-- DNS protocol limit enforcement (name length, label length, etc.)
-
-**Protocol Limits Enforced:**
-- Maximum 100 records per section
-- DNS names must not exceed 255 bytes total
-- Individual labels must not exceed 63 bytes
-- Malformed packets throw descriptive errors
 
 ## License
 

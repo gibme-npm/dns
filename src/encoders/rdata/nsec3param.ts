@@ -79,7 +79,7 @@ export class NSEC3PARAM {
 
         temp.uint16_t(data.iterations ?? 0, true);
 
-        temp.uint8_t(data.salt.length ?? 0);
+        temp.uint8_t(data.salt?.length ?? 0);
 
         temp.bytes(data.salt ?? Buffer.alloc(0));
 

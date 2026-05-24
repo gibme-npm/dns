@@ -20,7 +20,7 @@
 
 import { Reader, Writer } from '@gibme/bytepack';
 import { Name } from '../';
-import { validateBufferLength } from '../../utils/validation';
+import { validateBufferLength, validateRDataConsumed } from '../../utils/validation';
 
 /**
  * Encoder for DNS SRV (Service Locator) resource records (Type 33).
@@ -42,17 +42,25 @@ export class SRV {
     public static decode (reader: Reader): SRV.Record {
         // Validate and read RDATA length
         validateBufferLength(reader, 2, 'SRV RDATA length');
-        reader.uint16_t(true).toJSNumber(); // length, unused for compression-capable records
+        const rdataLength = reader.uint16_t(true).toJSNumber();
+        const rdataStart = reader.offset;
 
         // Validate minimum fields are available
         validateBufferLength(reader, 6, 'SRV fixed fields');
 
-        return {
+        const record = {
             priority: reader.uint16_t(true).toJSNumber(),
             weight: reader.uint16_t(true).toJSNumber(),
             port: reader.uint16_t(true).toJSNumber(),
+            // Decoder is Postel-permissive: accepts compressed names even
+            // though RFC 2782 + RFC 3597 §4 say the target MUST NOT be
+            // compressed on emit. A reject mode would break legacy
+            // non-conformant relays.
             target: Name.decode(reader)
         };
+
+        validateRDataConsumed(reader.offset - rdataStart, rdataLength, 'SRV');
+        return record;
     }
 
     /**
@@ -62,7 +70,7 @@ export class SRV {
      * @param data - the SRV record to encode
      * @param index - compression index for DNS name pointer compression
      */
-    public static encode (writer: Writer, data: SRV.Record, index: Name.CompressionIndex): void {
+    public static encode (writer: Writer, data: SRV.Record): void {
         const temp = new Writer();
 
         temp.uint16_t(data.priority ?? 0, true);
@@ -71,7 +79,10 @@ export class SRV {
 
         temp.uint16_t(data.port ?? 0, true);
 
-        temp.bytes(Name.compress(data.target ?? '', index, writer.length + temp.length + 2));
+        // RFC 2782 (target field): "Unless and until permitted by future
+        // standards action, name compression is not to be used for this
+        // field." Reinforced by RFC 3597 §4.
+        Name.encode_uncompressed(temp, data.target ?? '');
 
         writer.uint16_t(temp.length, true);
 

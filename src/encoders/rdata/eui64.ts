@@ -30,6 +30,8 @@ import { EUI48 } from './eui48';
 export class EUI64 extends EUI48 {
     /** IANA resource record type identifier */
     public static readonly type: number = 109;
+    /** RFC 7043 §4: EUI64 RDATA is exactly 8 octets. */
+    public static readonly EXPECTED_LENGTH: number = 8;
 }
 
 export namespace EUI64 {

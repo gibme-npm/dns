@@ -20,7 +20,7 @@
 
 import { Reader, Writer } from '@gibme/bytepack';
 import { Name } from '../';
-import { validateBufferLength } from '../../utils/validation';
+import { validateBufferLength, validateRDataConsumed } from '../../utils/validation';
 
 /**
  * Encoder for DNS PTR (Pointer) resource records (Type 12).
@@ -42,9 +42,13 @@ export class PTR {
     public static decode (reader: Reader): string {
         // Validate and read RDATA length
         validateBufferLength(reader, 2, 'PTR RDATA length');
-        reader.uint16_t(true).toJSNumber(); // length, unused for compression-capable records
+        const rdataLength = reader.uint16_t(true).toJSNumber();
+        const rdataStart = reader.offset;
 
-        return Name.decode(reader);
+        const name = Name.decode(reader);
+
+        validateRDataConsumed(reader.offset - rdataStart, rdataLength, 'PTR');
+        return name;
     }
 
     /**

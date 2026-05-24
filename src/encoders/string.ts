@@ -20,18 +20,30 @@
 
 import type { Reader, Writer } from '@gibme/bytepack';
 import { DNS_MAX_STRING_LENGTH, ValidationErrors } from '../constants/validation';
-import { validateBufferLength, getUtf8ByteLength } from '../utils/validation';
+import { validateBufferLength } from '../utils/validation';
 
 /**
- * Encoder for DNS character-strings as defined in RFC 1035 Section 3.3.
- * Handles length-prefixed strings with a maximum of 255 bytes.
+ * Encoder for DNS character-strings as defined in RFC 1035 §3.3.
+ *
+ * Per RFC 1035 §3.3 a `<character-string>` is a length-prefixed sequence of
+ * arbitrary octets (0-255 bytes); it is "treated as binary information."
+ * Decoding therefore returns a `Buffer` so that non-UTF-8 byte sequences
+ * survive a decode/encode round-trip without being mutated to U+FFFD.
+ * Callers wanting a string view convert explicitly with
+ * `decoded.toString('utf8')` (or `'binary'` for a bijective Latin-1 view).
+ *
+ * The encoder accepts either a `Buffer` (pass-through, lossless) or a
+ * `string` (UTF-8 encoded for backward compatibility with existing
+ * ASCII-only callers).
  */
 export class String {
     /**
-     * Decodes a simple string from the provided byte stream
+     * Decodes a length-prefixed character-string from the provided byte
+     * stream and returns the raw octets as a Buffer.
+     *
      * @param reader
      */
-    public static decode (reader: Reader): string {
+    public static decode (reader: Reader): Buffer {
         // Validate buffer has length byte
         validateBufferLength(reader, 1, 'String length byte');
 
@@ -45,24 +57,28 @@ export class String {
         // Validate buffer has string data
         validateBufferLength(reader, length, 'String data');
 
-        return reader.bytes(length).toString('utf8');
+        // Copy the bytes so the returned Buffer is independent of the
+        // underlying reader's backing storage.
+        return Buffer.from(reader.bytes(length));
     }
 
     /**
-     * Encodes a single string into the provided Writer instance
+     * Encodes a length-prefixed character-string into the provided Writer.
+     * `Buffer` inputs are written verbatim; `string` inputs are UTF-8
+     * encoded. Either way the on-wire byte length must not exceed 255.
+     *
      * @param writer
-     * @param str
+     * @param data Buffer (lossless) or string (UTF-8 encoded)
      */
-    public static encode (writer: Writer, str: string): void {
-        // Get actual UTF-8 byte length (not character count)
-        const byteLength = getUtf8ByteLength(str);
+    public static encode (writer: Writer, data: Buffer | string): void {
+        const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8');
 
         // Validate byte length doesn't exceed maximum
-        if (byteLength > DNS_MAX_STRING_LENGTH) {
-            throw new Error(ValidationErrors.STRING_TOO_LONG(byteLength));
+        if (bytes.length > DNS_MAX_STRING_LENGTH) {
+            throw new Error(ValidationErrors.STRING_TOO_LONG(bytes.length));
         }
 
-        writer.uint8_t(byteLength);
-        writer.bytes(Buffer.from(str, 'utf8'));
+        writer.uint8_t(bytes.length);
+        writer.bytes(bytes);
     }
 }

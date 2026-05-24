@@ -44,6 +44,11 @@ export class AAAA {
         validateBufferLength(reader, 2, 'AAAA RDATA length');
         const rdataLength = reader.uint16_t(true).toJSNumber();
 
+        if (rdataLength !== 16) {
+            throw new Error(
+                `AAAA RDATA length must be 16 octets per RFC 3596 §2.2 (got ${rdataLength})`);
+        }
+
         // Create bounded reader for RDATA payload
         const rdataReader = createBoundedReader(reader, rdataLength, 'AAAA RDATA payload');
 

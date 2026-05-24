@@ -20,7 +20,7 @@
 
 import { Reader, Writer } from '@gibme/bytepack';
 import { Name } from '../';
-import { validateBufferLength } from '../../utils/validation';
+import { validateBufferLength, validateRDataConsumed } from '../../utils/validation';
 
 /**
  * Encoder for DNS NS (Name Server) resource records (Type 2).
@@ -40,14 +40,14 @@ export class NS {
      * @returns the authoritative name server domain
      */
     public static decode (reader: Reader): string {
-        // Validate and read RDATA length
         validateBufferLength(reader, 2, 'NS RDATA length');
         const rdataLength = reader.uint16_t(true).toJSNumber();
+        const rdataStart = reader.offset;
 
-        // Validate RDATA payload is available
-        validateBufferLength(reader, rdataLength, 'NS RDATA payload');
+        const name = Name.decode(reader);
 
-        return Name.decode(reader);
+        validateRDataConsumed(reader.offset - rdataStart, rdataLength, 'NS');
+        return name;
     }
 
     /**

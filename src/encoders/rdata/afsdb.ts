@@ -18,8 +18,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-import type { Reader, Writer } from '@gibme/bytepack';
-import type { Name } from '../';
+import { Writer, type Reader } from '@gibme/bytepack';
+import { Name } from '../';
 import { MX } from './mx';
 
 /**
@@ -40,6 +40,10 @@ export class AFSDB {
      * @returns the decoded AFSDB record
      */
     public static decode (reader: Reader): AFSDB.Record {
+        // Decoder is Postel-permissive: delegates to MX.decode (which accepts
+        // compressed names) even though RFC 1183 §1 + RFC 3597 §4 say the
+        // AFSDB hostname MUST NOT be compressed on emit. A reject mode would
+        // break legacy non-conformant relays.
         const {
             preference: subtype,
             exchange: hostname
@@ -56,13 +60,24 @@ export class AFSDB {
      *
      * @param writer - the byte stream writer
      * @param data - the AFSDB record to encode
-     * @param index - compression index for DNS name compression
      */
-    public static encode (writer: Writer, data: AFSDB.Record, index: Name.CompressionIndex): void {
-        return MX.encode(writer, {
-            preference: data.subtype,
-            exchange: data.hostname
-        }, index);
+    public static encode (writer: Writer, data: AFSDB.Record): void {
+        // RFC 1183 §1 + RFC 3597 §4: AFSDB is a post-RFC1035 type and is
+        // explicitly listed in RFC 3597 §4 among the types receivers SHOULD
+        // decompress for legacy compatibility — i.e. legacy emissions exist
+        // but new emissions MUST NOT compress. We therefore cannot delegate
+        // to MX.encode (which is RFC 1035 well-known and may compress); we
+        // encode AFSDB directly with the same wire layout but an
+        // uncompressed hostname.
+        const temp = new Writer();
+
+        temp.uint16_t(data.subtype ?? 0, true);
+
+        Name.encode_uncompressed(temp, data.hostname ?? '');
+
+        writer.uint16_t(temp.length, true);
+
+        writer.bytes(temp.buffer);
     }
 }
 

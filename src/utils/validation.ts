@@ -20,6 +20,7 @@
 
 import { Reader } from '@gibme/bytepack';
 import { ValidationErrors } from '../constants/validation';
+import type { Question } from '../types/question';
 
 /**
  * Validates that a Reader has sufficient bytes remaining
@@ -112,4 +113,51 @@ export const createBoundedReader = (reader: Reader, length: number, context: str
     validateNonNegativeLength(length, context);
     validateBufferLength(reader, length, context);
     return new Reader(reader.bytes(length));
+};
+
+/**
+ * Asserts that the bytes consumed by an RDATA decoder match the RDLENGTH
+ * field, per RFC 1035 §3.2.1. Used by compression-bearing decoders that
+ * must read from the OUTER packet reader (so that name compression
+ * pointers resolve correctly per RFC 1035 §4.1.4) and therefore cannot
+ * use {@link createBoundedReader}.
+ * @param consumed Bytes consumed by the decoder (current offset minus
+ *                 the offset captured immediately after RDLENGTH was read)
+ * @param rdataLength The declared RDLENGTH value
+ * @param context Record-type name for error messages (e.g. 'CNAME')
+ * @throws Error if consumed != rdataLength
+ */
+export const validateRDataConsumed = (
+    consumed: number,
+    rdataLength: number,
+    context: string
+): void => {
+    if (consumed !== rdataLength) {
+        throw new Error(
+            `${context} RDATA boundary violation: consumed ${consumed} bytes, RDLENGTH=${rdataLength}`
+        );
+    }
+};
+
+/**
+ * Compares two question sections for equivalence per RFC 5452 §9.1.
+ * DNS names compare case-insensitively (RFC 1035 §2.3.3 / §3.1); type
+ * and class are already normalised to enum names by the Question
+ * constructor, so direct equality is correct. The mDNS qu/flush bit
+ * is a request-side flag and is not part of the §9.1 match tuple.
+ * Accepts both Question class instances and the Question.Object plain
+ * form (where `class` defaults to 'IN' when omitted).
+ * @param a
+ * @param b
+ */
+export const questionsMatch = (a: Question.Type[], b: Question.Type[]): boolean => {
+    if (a.length !== b.length) return false;
+
+    for (let i = 0; i < a.length; i++) {
+        if (a[i].name.toLowerCase() !== b[i].name.toLowerCase()) return false;
+        if (a[i].type !== b[i].type) return false;
+        if ((a[i].class ?? 'IN') !== (b[i].class ?? 'IN')) return false;
+    }
+
+    return true;
 };

@@ -20,7 +20,7 @@
 
 import { Reader, Writer } from '@gibme/bytepack';
 import { Name } from '../';
-import { validateBufferLength } from '../../utils/validation';
+import { validateBufferLength, validateRDataConsumed } from '../../utils/validation';
 
 /**
  * Encoder for DNS RP (Responsible Person) resource records (Type 17).
@@ -42,12 +42,20 @@ export class RP {
     public static decode (reader: Reader): RP.Record {
         // Validate and read RDATA length
         validateBufferLength(reader, 2, 'RP RDATA length');
-        reader.uint16_t(true).toJSNumber(); // length, unused for compression-capable records
+        const rdataLength = reader.uint16_t(true).toJSNumber();
+        const rdataStart = reader.offset;
 
-        return {
+        // Decoder is Postel-permissive: accepts compressed names even though
+        // RFC 1183 §2.2 + RFC 3597 §4 say the mbox and txt names MUST NOT
+        // be compressed on emit. A reject mode would break legacy
+        // non-conformant relays.
+        const record = {
             mbox: Name.decode(reader, true),
             txt: Name.decode(reader)
         };
+
+        validateRDataConsumed(reader.offset - rdataStart, rdataLength, 'RP');
+        return record;
     }
 
     /**
@@ -57,12 +65,19 @@ export class RP {
      * @param data - the RP record to encode
      * @param index - compression index for DNS name compression
      */
-    public static encode (writer: Writer, data: RP.Record, index: Name.CompressionIndex): void {
+    public static encode (writer: Writer, data: RP.Record): void {
         const temp = new Writer();
 
-        temp.bytes(Name.compress(data.mbox ?? '', index, writer.length + 2, true));
+        // RFC 1183 §2.2 + RFC 3597 §4: RP is a post-RFC1035 type and is
+        // explicitly listed in RFC 3597 §4 among the types receivers SHOULD
+        // decompress for legacy compatibility — i.e. legacy emissions exist
+        // but new emissions MUST NOT compress. The mbox is a mailbox
+        // (RFC 1035 §8) so the local-part label is emitted literally; the
+        // domain portion is emitted uncompressed via the same path used by
+        // the txt name.
+        Name.encode_uncompressed(temp, data.mbox ?? '', true);
 
-        temp.bytes(Name.compress(data.txt ?? '', index, writer.length + temp.length + 2));
+        Name.encode_uncompressed(temp, data.txt ?? '');
 
         writer.uint16_t(temp.length, true);
 

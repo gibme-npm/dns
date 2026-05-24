@@ -49,9 +49,21 @@ export class DNSKEY {
         // Create bounded reader for RDATA payload
         const rdataReader = createBoundedReader(reader, rdataLength, 'DNSKEY RDATA payload');
 
+        const flags = rdataReader.uint16_t(true).toJSNumber();
+        const protocol = rdataReader.uint8_t().toJSNumber();
+
+        // RFC 4034 §2.1.2: "The Protocol Field MUST have value 3, and the
+        // DNSKEY RR MUST be treated as invalid during signature verification
+        // if it is found to be some value other than 3."
+        if (protocol !== DNSKEY.PROTOCOL_DNSSEC) {
+            throw new Error(
+                'DNSKEY Protocol field MUST be 3 ' +
+                `per RFC 4034 §2.1.2 (got ${protocol})`);
+        }
+
         return {
-            flags: rdataReader.uint16_t(true).toJSNumber(),
-            protocol: rdataReader.uint8_t().toJSNumber(),
+            flags,
+            protocol,
             algorithm: rdataReader.uint8_t().toJSNumber(),
             key: rdataReader.unreadBuffer
         };

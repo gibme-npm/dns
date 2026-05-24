@@ -47,9 +47,18 @@ export class HINFO {
         // Create bounded reader for RDATA payload
         const rdataReader = createBoundedReader(reader, rdataLength, 'HINFO RDATA payload');
 
+        // RFC 1035 §3.3: <character-string>s carry arbitrary octets. Hold
+        // the bytes verbatim in *_raw so a decode/encode round-trip is
+        // bijective; the UTF-8 view is offered alongside for the common
+        // ASCII case (HINFO conventionally carries ARPA host names).
+        const cpu_raw = String.decode(rdataReader);
+        const os_raw = String.decode(rdataReader);
+
         return {
-            cpu: String.decode(rdataReader),
-            os: String.decode(rdataReader)
+            cpu: cpu_raw.toString('utf8'),
+            cpu_raw,
+            os: os_raw.toString('utf8'),
+            os_raw
         };
     }
 
@@ -62,9 +71,11 @@ export class HINFO {
     public static encode (writer: Writer, data: HINFO.Record): void {
         const temp = new Writer();
 
-        String.encode(temp, data.cpu ?? '');
+        // Prefer the *_raw Buffer companion (lossless RFC 1035 §3.3) when
+        // present; otherwise fall back to the UTF-8 view.
+        String.encode(temp, data.cpu_raw ?? data.cpu ?? '');
 
-        String.encode(temp, data.os ?? '');
+        String.encode(temp, data.os_raw ?? data.os ?? '');
 
         writer.uint16_t(temp.length, true);
 
@@ -74,9 +85,17 @@ export class HINFO {
 
 export namespace HINFO {
     export type Record = {
-        /** CPU type or architecture */
+        /** CPU type or architecture. UTF-8 view of `cpu_raw`; lossy for
+         *  non-UTF-8 octets. */
         cpu: string;
-        /** Operating system name */
+        /** Optional lossless Buffer view of the CPU character-string
+         *  (RFC 1035 §3.3). When set, the encoder writes these bytes
+         *  verbatim and ignores `cpu`. */
+        cpu_raw?: Buffer;
+        /** Operating system name. UTF-8 view of `os_raw`; lossy for
+         *  non-UTF-8 octets. */
         os: string;
+        /** Optional lossless Buffer view of the OS character-string. */
+        os_raw?: Buffer;
     }
 }

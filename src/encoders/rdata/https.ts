@@ -19,7 +19,6 @@
 // SOFTWARE.
 
 import type { Reader, Writer } from '@gibme/bytepack';
-import type { Name } from '../';
 import { SVCB } from './svcb';
 
 /**
@@ -48,10 +47,9 @@ export class HTTPS {
      *
      * @param writer - the byte stream writer
      * @param data - the HTTPS record to encode
-     * @param index - compression index for DNS name compression
      */
-    public static encode (writer: Writer, data: HTTPS.Record, index: Name.CompressionIndex): void {
-        return SVCB.encode(writer, data, index);
+    public static encode (writer: Writer, data: HTTPS.Record): void {
+        return SVCB.encode(writer, data);
     }
 }
 

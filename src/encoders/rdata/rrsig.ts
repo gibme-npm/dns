@@ -53,15 +53,18 @@ export class RRSIG {
 
         const labels = reader.uint8_t().toJSNumber();
 
-        const originalTTL = reader.uint32_t().toJSNumber();
+        const originalTTL = reader.uint32_t(true).toJSNumber();
 
-        const signatureExpiration = reader.uint32_t().toJSNumber();
+        const signatureExpiration = reader.uint32_t(true).toJSNumber();
 
-        const signatureInception = reader.uint32_t().toJSNumber();
+        const signatureInception = reader.uint32_t(true).toJSNumber();
 
         const keyTag = reader.uint16_t(true).toJSNumber();
 
         const beforeName = reader.offset;
+        // Decoder is Postel-permissive: accepts compressed names even though
+        // RFC 4034 §3.1.7 says the signerName MUST NOT be compressed on emit.
+        // A reject mode would break legacy non-conformant relays.
         const signerName = Name.decode(reader);
         const nameWireLength = reader.offset - beforeName;
 
@@ -88,9 +91,8 @@ export class RRSIG {
      *
      * @param writer - the byte stream writer
      * @param data - the RRSIG record to encode
-     * @param index - compression index for DNS name compression
      */
-    public static encode (writer: Writer, data: RRSIG.Record, index: Name.CompressionIndex): void {
+    public static encode (writer: Writer, data: RRSIG.Record): void {
         const temp = new Writer();
 
         temp.uint16_t(data.typeCovered ?? 0, true);
@@ -99,15 +101,18 @@ export class RRSIG {
 
         temp.uint8_t(data.labels ?? 0);
 
-        temp.uint32_t(data.originalTTL ?? 0);
+        // RFC 4034 §3.1: 32-bit RRSIG RDATA fields are network byte order
+        // (big-endian).
+        temp.uint32_t(data.originalTTL ?? 0, true);
 
-        temp.uint32_t(data.signatureExpiration ?? 0);
+        temp.uint32_t(data.signatureExpiration ?? 0, true);
 
-        temp.uint32_t(data.signatureInception ?? 0);
+        temp.uint32_t(data.signatureInception ?? 0, true);
 
         temp.uint16_t(data.keyTag ?? 0, true);
 
-        temp.bytes(Name.compress(data.signerName ?? '', index, writer.length + temp.length + 2));
+        // RFC 4034 §3.1.7: Signer's Name MUST NOT use DNS name compression.
+        Name.encode_uncompressed(temp, data.signerName ?? '');
 
         temp.bytes(data.signature ?? Buffer.alloc(0));
 

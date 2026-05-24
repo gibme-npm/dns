@@ -44,6 +44,11 @@ export class A {
         validateBufferLength(reader, 2, 'A RDATA length');
         const rdataLength = reader.uint16_t(true).toJSNumber();
 
+        if (rdataLength !== 4) {
+            throw new Error(
+                `A RDATA length must be 4 octets per RFC 1035 §3.4.1 (got ${rdataLength})`);
+        }
+
         // Create bounded reader for RDATA payload
         const rdataReader = createBoundedReader(reader, rdataLength, 'A RDATA payload');
 

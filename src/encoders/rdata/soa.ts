@@ -20,7 +20,7 @@
 
 import { Reader, Writer } from '@gibme/bytepack';
 import { Name } from '../';
-import { validateBufferLength } from '../../utils/validation';
+import { validateBufferLength, validateRDataConsumed } from '../../utils/validation';
 
 /**
  * Encoder for DNS SOA (Start of Authority) resource records (Type 6).
@@ -42,9 +42,10 @@ export class SOA {
     public static decode (reader: Reader): SOA.Record {
         // Validate and read RDATA length
         validateBufferLength(reader, 2, 'SOA RDATA length');
-        reader.uint16_t(true).toJSNumber(); // length, unused for compression-capable records
+        const rdataLength = reader.uint16_t(true).toJSNumber();
+        const rdataStart = reader.offset;
 
-        return {
+        const record = {
             mname: Name.decode(reader),
             rname: Name.decode(reader, true),
             serial: reader.uint32_t(true).toJSNumber(),
@@ -53,6 +54,9 @@ export class SOA {
             expire: reader.uint32_t(true).toJSNumber(),
             minimum: reader.uint32_t(true).toJSNumber()
         };
+
+        validateRDataConsumed(reader.offset - rdataStart, rdataLength, 'SOA');
+        return record;
     }
 
     /**

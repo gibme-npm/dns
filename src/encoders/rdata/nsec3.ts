@@ -20,7 +20,7 @@
 
 import { Reader, Writer } from '@gibme/bytepack';
 import { TypeBitMap } from '../';
-import { RType, RTYPE } from '../../types';
+import { RTYPE } from '../../types';
 import { validateBufferLength, createBoundedReader } from '../../utils/validation';
 
 /**
@@ -60,9 +60,18 @@ export class NSEC3 {
 
         const nextDomain_length = rdataReader.uint8_t().toJSNumber();
 
+        // RFC 5155 §3.1.6: "The Hash Length field defines the length of
+        // the Next Hashed Owner Name field, ranging in value from 1 to
+        // 255 octets." A wire packet with hash length 0 is malformed.
+        if (nextDomain_length < 1) {
+            throw new Error(
+                'NSEC3 next-hashed-owner-name length must be 1-255 octets ' +
+                `per RFC 5155 §3.1.6 (got ${nextDomain_length})`);
+        }
+
         const nextDomain = rdataReader.bytes(nextDomain_length);
 
-        const types = TypeBitMap.decode(rdataReader);
+        const types = TypeBitMap.decodeAsRTypes(rdataReader);
 
         return {
             algorithm,
@@ -70,7 +79,7 @@ export class NSEC3 {
             iterations,
             salt,
             nextDomain,
-            types: types.map(type => new RType(type).name)
+            types
         };
     }
 
@@ -89,15 +98,24 @@ export class NSEC3 {
 
         temp.uint16_t(data.iterations ?? 0, true);
 
-        temp.uint8_t(data.salt.length ?? 0);
+        temp.uint8_t(data.salt?.length ?? 0);
 
         temp.bytes(data.salt ?? Buffer.alloc(0));
 
-        temp.uint8_t(data.nextDomain.length ?? 0);
+        // RFC 5155 §3.1.6: hash length must be 1-255 octets.
+        const nextDomainLength = data.nextDomain?.length ?? 0;
 
-        temp.bytes(data.nextDomain ?? Buffer.alloc(0));
+        if (nextDomainLength < 1) {
+            throw new Error(
+                'NSEC3 next-hashed-owner-name length must be 1-255 octets ' +
+                `per RFC 5155 §3.1.6 (got ${nextDomainLength})`);
+        }
 
-        TypeBitMap.encode(temp, (data.types ?? []).map(type => new RType(type).id));
+        temp.uint8_t(nextDomainLength);
+
+        temp.bytes(data.nextDomain!);
+
+        TypeBitMap.encodeRTypes(temp, data.types ?? new Set<RTYPE>());
 
         writer.uint16_t(temp.length, true);
 
@@ -117,7 +135,14 @@ export namespace NSEC3 {
         salt: Buffer;
         /** Hash of the next owner name */
         nextDomain: Buffer;
-        /** Bitmap of record types at the hashed owner name */
-        types: RTYPE[];
+        /**
+         * Set of record types at the hashed owner name.
+         *
+         * Wire format encodes a bitmap (RFC 4034 Section 4.1.2), so the
+         * set is unordered and decoded results are returned in ascending
+         * numeric order regardless of the order in which they were
+         * originally encoded.
+         */
+        types: Set<RTYPE>;
     }
 }

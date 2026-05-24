@@ -26,6 +26,26 @@ import { OpCode } from './opcode';
 import { RCode } from './rcode';
 import { DNS_MIN_PACKET_SIZE, DNS_MAX_SECTION_COUNT, ValidationErrors } from '../constants/validation';
 
+const validateSectionCounts = (
+    questions: { length: number },
+    answers: { length: number },
+    authorities: { length: number },
+    additionals: { length: number }
+): void => {
+    if (questions.length > DNS_MAX_SECTION_COUNT) {
+        throw new Error(ValidationErrors.SECTION_COUNT_EXCEEDED('Question', questions.length));
+    }
+    if (answers.length > DNS_MAX_SECTION_COUNT) {
+        throw new Error(ValidationErrors.SECTION_COUNT_EXCEEDED('Answer', answers.length));
+    }
+    if (authorities.length > DNS_MAX_SECTION_COUNT) {
+        throw new Error(ValidationErrors.SECTION_COUNT_EXCEEDED('Authority', authorities.length));
+    }
+    if (additionals.length > DNS_MAX_SECTION_COUNT) {
+        throw new Error(ValidationErrors.SECTION_COUNT_EXCEEDED('Additional', additionals.length));
+    }
+};
+
 /**
  * Represents the packet type
  */
@@ -157,19 +177,16 @@ export class Packet {
 
                 const ARCOUNT = reader.uint16_t(true).toJSNumber();
 
-                // Validate section counts to prevent DoS
-                if (QDCOUNT > DNS_MAX_SECTION_COUNT) {
-                    throw new Error(ValidationErrors.SECTION_COUNT_EXCEEDED('Question', QDCOUNT));
-                }
-                if (ANCOUNT > DNS_MAX_SECTION_COUNT) {
-                    throw new Error(ValidationErrors.SECTION_COUNT_EXCEEDED('Answer', ANCOUNT));
-                }
-                if (NSCOUNT > DNS_MAX_SECTION_COUNT) {
-                    throw new Error(ValidationErrors.SECTION_COUNT_EXCEEDED('Authority', NSCOUNT));
-                }
-                if (ARCOUNT > DNS_MAX_SECTION_COUNT) {
-                    throw new Error(ValidationErrors.SECTION_COUNT_EXCEEDED('Additional', ARCOUNT));
-                }
+                // Validate wire-side section counts against
+                // DNS_MAX_SECTION_COUNT. Counts are u16 values rather than the
+                // length of an already-built section, so pass synthesised
+                // {length: n} stubs to the shared helper used by encode.
+                validateSectionCounts(
+                    { length: QDCOUNT },
+                    { length: ANCOUNT },
+                    { length: NSCOUNT },
+                    { length: ARCOUNT }
+                );
 
                 for (let i = 0; i < QDCOUNT; i++) {
                     this.questions.push(Question.from(reader));
@@ -186,6 +203,8 @@ export class Packet {
                 for (let i = 0; i < ARCOUNT; i++) {
                     this.additionals.push(Answer.from(reader));
                 }
+
+                Packet.validatePlacementRules(this.answers, this.authorities, this.additionals);
             } catch (error) {
                 // Wrap parsing errors with context
                 if (error instanceof Error) {
@@ -199,12 +218,90 @@ export class Packet {
     }
 
     /**
+     * Section-placement rules across all sections. Enforced on both the
+     * decode path and the encode path so the library cannot emit wire
+     * bytes it would itself reject.
+     *
+     * RFC 6891 §6.1.1: OPT MUST appear only in the additional section, and
+     * at most one OPT per message. Placement is checked first because
+     * misplacement is already a §6.1.1 violation regardless of count.
+     *
+     * RFC 6891 §6.1.1 (final paragraph) + RFC 8945 §5.2: TSIG MUST be the
+     * last RR in the additional section, and at most one TSIG per message.
+     * A TSIG anywhere in the answer or authority section is a §5.2 FORMERR
+     * regardless of position.
+     *
+     * RFC 6891 §6.1.1 (final paragraph) + RFC 2931 §3.1: SIG(0) MUST be the
+     * last RR in the additional section. Type 24 ('SIG') outside that slot
+     * is rejected as misplaced; RFC 3755 replaced legacy DNSSEC SIG (type
+     * 24) with RRSIG (type 46), so any remaining type-24 record in
+     * answer/authority is treated as a misplaced SIG(0).
+     *
+     * The TSIG and SIG(0) checks are independent: when both are present,
+     * neither can occupy the last slot, so the packet is rejected.
+     */
+    private static validatePlacementRules (
+        answers: Answer.Type[],
+        authorities: Answer.Type[],
+        additionals: Answer.Type[]
+    ): void {
+        const nonAdditional: Array<[Answer.Type[], 'answer' | 'authority']> = [
+            [answers, 'answer'],
+            [authorities, 'authority']
+        ];
+        for (const [list, section] of nonAdditional) {
+            for (const a of list) {
+                switch (a.type) {
+                    case 'OPT': throw new Error(ValidationErrors.OPT_MISPLACED(section));
+                    case 'TSIG': throw new Error(ValidationErrors.TSIG_MISPLACED(section));
+                    case 'SIG': throw new Error(ValidationErrors.SIG0_MISPLACED(section));
+                }
+            }
+        }
+
+        let optCount = 0;
+        let tsigCount = 0;
+        let sigCount = 0;
+        let lastTsigIndex = -1;
+        let lastSigIndex = -1;
+        for (let i = 0; i < additionals.length; i++) {
+            switch (additionals[i].type) {
+                case 'OPT': optCount++; break;
+                case 'TSIG': tsigCount++; lastTsigIndex = i; break;
+                case 'SIG': sigCount++; lastSigIndex = i; break;
+            }
+        }
+
+        if (optCount > 1) {
+            throw new Error(ValidationErrors.OPT_MULTIPLE(optCount));
+        }
+        if (tsigCount > 1) {
+            throw new Error(ValidationErrors.TSIG_MULTIPLE(tsigCount));
+        }
+        if (tsigCount === 1 && lastTsigIndex !== additionals.length - 1) {
+            throw new Error(ValidationErrors.TSIG_NOT_LAST(lastTsigIndex, additionals.length));
+        }
+        if (sigCount > 1) {
+            throw new Error(ValidationErrors.SIG0_MULTIPLE(sigCount));
+        }
+        if (sigCount === 1 && lastSigIndex !== additionals.length - 1) {
+            throw new Error(ValidationErrors.SIG0_NOT_LAST(lastSigIndex, additionals.length));
+        }
+    }
+
+    /**
      * Returns the packet as a buffer
      */
     public get buffer (): Buffer {
-        const writer = new Writer();
+        // Section counts are validated on both decode (constructor) and encode
+        // so the library cannot emit wire bytes it would itself reject. The
+        // DNS_MAX_SECTION_COUNT cap is implementation-defined and applied
+        // uniformly to QDCOUNT / ANCOUNT / NSCOUNT / ARCOUNT.
+        validateSectionCounts(this.questions, this.answers, this.authorities, this.additionals);
 
-        this.z = false;
+        Packet.validatePlacementRules(this.answers, this.authorities, this.additionals);
+
+        const writer = new Writer();
 
         let flags = this.type === PacketType.Response ? 0x8000 : 0x0;
 
@@ -218,7 +315,7 @@ export class Packet {
 
         if (this.recursion_available) flags |= 1 << 7;
 
-        if (this.z) flags |= 1 << 6;
+        // RFC 1035 §4.1.1: Z bit MUST be zero on the wire; intentionally not emitted from this.z.
 
         if (this.authentic_data) flags |= 1 << 5;
 

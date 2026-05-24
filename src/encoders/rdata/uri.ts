@@ -46,9 +46,21 @@ export class URI {
         // Create bounded reader for RDATA payload
         const rdataReader = createBoundedReader(reader, rdataLength, 'URI RDATA payload');
 
+        const priority = rdataReader.uint16_t(true).toJSNumber();
+
+        const weight = rdataReader.uint16_t(true).toJSNumber();
+
+        // RFC 7553 §4.5: "The length of the Target field MUST be greater
+        // than zero." §4.4: "The Target MUST NOT be an empty URI ('')."
+        if (rdataReader.unreadBytes < 1) {
+            throw new Error(
+                'URI Target field length must be greater than zero ' +
+                'per RFC 7553 §4.4 / §4.5');
+        }
+
         return {
-            priority: rdataReader.uint16_t(true).toJSNumber(),
-            weight: rdataReader.uint16_t(true).toJSNumber(),
+            priority,
+            weight,
             target: rdataReader.unreadBuffer.toString('utf8')
         };
     }
@@ -60,13 +72,21 @@ export class URI {
      * @param data - the URI record to encode
      */
     public static encode (writer: Writer, data: URI.Record): void {
+        // RFC 7553 §4.5: "The length of the Target field MUST be greater
+        // than zero." §4.4: "The Target MUST NOT be an empty URI ('')."
+        if (!data.target || data.target.length === 0) {
+            throw new Error(
+                'URI Target field length must be greater than zero ' +
+                'per RFC 7553 §4.4 / §4.5');
+        }
+
         const temp = new Writer();
 
         temp.uint16_t(data.priority ?? 0, true);
 
         temp.uint16_t(data.weight ?? 0, true);
 
-        temp.bytes(Buffer.from(data.target ?? '', 'utf8'));
+        temp.bytes(Buffer.from(data.target, 'utf8'));
 
         writer.uint16_t(temp.length, true);
 

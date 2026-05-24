@@ -21,6 +21,37 @@
 import { Reader, Writer } from '@gibme/bytepack';
 import { validateBufferLength, createBoundedReader } from '../../utils/validation';
 
+// RFC 6698 §2.1.{1,2,3} value spaces. RFC 8162 §2 says SMIMEA shares the
+// TLSA wire format and value spaces verbatim, so this validator is exported
+// for SMIMEA to import. RFC 7218 added presentation aliases but did not
+// extend the wire-format space.
+//   Usage     0..3 (RFC 6698 §2.1.1: 0=PKIX-TA, 1=PKIX-EE, 2=DANE-TA, 3=DANE-EE)
+//   Selector  0..1 (RFC 6698 §2.1.2: 0=Cert, 1=SPKI)
+//   Matching  0..2 (RFC 6698 §2.1.3: 0=Full, 1=SHA-256, 2=SHA-512)
+export const validateCertAssocBounds = (
+    recordType: string,
+    rfcBase: string,
+    usage: number,
+    selector: number,
+    matchingType: number
+): void => {
+    if (usage > 3) {
+        throw new Error(
+            `${recordType} Certificate Usage MUST be in [0..3] ` +
+            `per ${rfcBase}.1 (got ${usage})`);
+    }
+    if (selector > 1) {
+        throw new Error(
+            `${recordType} Selector MUST be in [0..1] ` +
+            `per ${rfcBase}.2 (got ${selector})`);
+    }
+    if (matchingType > 2) {
+        throw new Error(
+            `${recordType} Matching Type MUST be in [0..2] ` +
+            `per ${rfcBase}.3 (got ${matchingType})`);
+    }
+};
+
 /**
  * Encoder for DNS TLSA (Transport Layer Security Authentication) resource records (Type 52).
  *
@@ -46,10 +77,16 @@ export class TLSA {
         // Create bounded reader for RDATA payload
         const rdataReader = createBoundedReader(reader, rdataLength, 'TLSA RDATA payload');
 
+        const usage = rdataReader.uint8_t().toJSNumber();
+        const selector = rdataReader.uint8_t().toJSNumber();
+        const matchingType = rdataReader.uint8_t().toJSNumber();
+
+        validateCertAssocBounds('TLSA', 'RFC 6698 §2.1', usage, selector, matchingType);
+
         return {
-            usage: rdataReader.uint8_t().toJSNumber(),
-            selector: rdataReader.uint8_t().toJSNumber(),
-            matchingType: rdataReader.uint8_t().toJSNumber(),
+            usage,
+            selector,
+            matchingType,
             certificate: rdataReader.unreadBuffer
         };
     }
@@ -63,11 +100,17 @@ export class TLSA {
     public static encode (writer: Writer, data: TLSA.Record): void {
         const temp = new Writer();
 
-        temp.uint8_t(data.usage ?? 0);
+        const usage = data.usage ?? 0;
+        const selector = data.selector ?? 0;
+        const matchingType = data.matchingType ?? 0;
 
-        temp.uint8_t(data.selector ?? 0);
+        validateCertAssocBounds('TLSA', 'RFC 6698 §2.1', usage, selector, matchingType);
 
-        temp.uint8_t(data.matchingType ?? 0);
+        temp.uint8_t(usage);
+
+        temp.uint8_t(selector);
+
+        temp.uint8_t(matchingType);
 
         temp.bytes(data.certificate ?? Buffer.alloc(0));
 

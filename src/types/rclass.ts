@@ -46,6 +46,8 @@ export class RClass {
         Array.from(RClass.ID_TO_NAME.entries()).map(([id, name]) => [name, id])
     );
 
+    private static readonly UNKNOWN_NAME_RE = /^UNKNOWN\.(\d+)$/;
+
     /** The numeric class identifier */
     public readonly id: number;
     /** The string name of the class (e.g. IN, CH) */
@@ -62,14 +64,12 @@ export class RClass {
         if (typeof nameOrId === 'string') {
             this.name = nameOrId.toUpperCase() as RCLASS;
 
-            const {
-                qClass,
-                flushOrQu: bit
-            } = RClass.parseFlushOrQu(RClass.nameToId(this.name));
+            // nameToId returns a normalized class id; the flush/QU bit lives
+            // only in the wire form (RFC 6762 §10.2) so do not route through
+            // parseFlushOrQu here.
+            this.id = RClass.nameToId(this.name);
 
-            this.id = qClass;
-
-            this.flushOrQu = flushOrQu ?? bit ?? false;
+            this.flushOrQu = flushOrQu ?? false;
         } else {
             const {
                 qClass,
@@ -144,13 +144,19 @@ export class RClass {
 
         if (RClass.NAME_TO_ID.has(name)) return RClass.NAME_TO_ID.get(name)!;
 
-        if (name.startsWith('UNKNOWN.')) {
-            const [, id] = name.split('.');
+        // RFC 1035 §3.2.4 / RFC 6895 §3.2: class 0 is Reserved. The
+        // "UNKNOWN.<n>" suffix carries a numeric class id; a malformed
+        // suffix (empty, non-numeric) cannot be silently mapped to 0 —
+        // that would leak the Reserved sentinel and hide the caller's
+        // typo. Both this branch and the no-prefix branch below surface
+        // the bad input via a thrown error.
+        const unknownMatch = RClass.UNKNOWN_NAME_RE.exec(name);
 
-            return parseInt(id, 10) || 0;
+        if (unknownMatch) {
+            return parseInt(unknownMatch[1], 10);
         }
 
-        return 0;
+        throw new Error(`Unknown RCLASS name: ${name}`);
     }
 
     /**

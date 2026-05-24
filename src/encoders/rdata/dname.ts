@@ -18,8 +18,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-import type { Reader, Writer } from '@gibme/bytepack';
-import type { Name } from '../';
+import { Writer, type Reader } from '@gibme/bytepack';
+import { Name } from '../';
 import { CNAME } from './cname';
 
 /**
@@ -40,6 +40,10 @@ export class DNAME {
      * @returns the target domain name
      */
     public static decode (reader: Reader): string {
+        // Decoder is Postel-permissive: delegates to CNAME.decode (which
+        // accepts compressed names) even though RFC 6672 §2.5 + RFC 3597 §4
+        // say the DNAME target MUST NOT be compressed on emit. A reject
+        // mode would break legacy non-conformant relays.
         return CNAME.decode(reader);
     }
 
@@ -48,10 +52,18 @@ export class DNAME {
      *
      * @param writer - the byte stream writer to encode into
      * @param name - the target domain name
-     * @param index - compression index for DNS name pointer compression
      */
-    public static encode (writer: Writer, name: string, index: Name.CompressionIndex): void {
-        return CNAME.encode(writer, name, index);
+    public static encode (writer: Writer, name: string): void {
+        // RFC 6672 §2.5: "The DNAME RDATA target name MUST NOT be sent out
+        // in compressed form" (also covered by RFC 3597 §4 since DNAME is
+        // post-RFC1035).
+        const temp = new Writer();
+
+        Name.encode_uncompressed(temp, name);
+
+        writer.uint16_t(temp.length, true);
+
+        writer.bytes(temp.buffer);
     }
 }
 

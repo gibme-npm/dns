@@ -27,9 +27,16 @@ export { Name };
 
 export class Answer<DataType = any> {
     /**
-     * Contains the list of RTypes that we should never have in an answer
+     * Contains the list of RTypes that we should never have in an answer.
+     *
+     * Per RFC 1035 §3.2.3, MAILA (254) and MAILB (253) are QTYPE-only meta
+     * types and never appear as RTYPE in a resource record. Per RFC 1035
+     * §3.2.2 / §3.2.3, ANY (255), IXFR (251) and AXFR (252) are likewise
+     * QTYPE-only.
      */
-    public static readonly INVALID_RTYPES: Set<string> = new Set(['ANY', 'IXFR', 'AXFR']);
+    public static readonly INVALID_RTYPES: Set<string> = new Set([
+        'ANY', 'IXFR', 'AXFR', 'MAILA', 'MAILB'
+    ]);
 
     /** The domain name this resource record belongs to */
     public name: string;
@@ -108,6 +115,15 @@ export class Answer<DataType = any> {
         const name = Name.decode(buffer);
 
         const type = RType.from(buffer);
+
+        // RFC 6891 §6.1.2: the OPT pseudo-RR's NAME field "MUST be 0
+        // (root domain)". A non-root NAME on an OPT RR is a malformed
+        // message; reject it before reading any further fields.
+        if (type.id === 41 && name !== '') {
+            throw new Error(
+                'OPT NAME field MUST be the root domain per RFC 6891 §6.1.2 ' +
+                `(got "${name}")`);
+        }
 
         const klass = type.id !== 41 ? RClass.from(buffer) : new RClass(0);
 

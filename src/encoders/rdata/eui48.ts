@@ -31,6 +31,8 @@ import { validateBufferLength, createBoundedReader } from '../../utils/validatio
 export class EUI48 {
     /** IANA resource record type identifier */
     public static readonly type: number = 108;
+    /** RFC 7043 §3: EUI48 RDATA is exactly 6 octets. Overridden by subclasses. */
+    public static readonly EXPECTED_LENGTH: number = 6;
 
     /**
      * Decodes an EUI48 record from the byte stream.
@@ -39,14 +41,22 @@ export class EUI48 {
      * @returns the MAC address string
      */
     public static decode (reader: Reader): string {
+        const self = this as typeof EUI48;
+        const expected = self.EXPECTED_LENGTH;
+
         // Validate and read RDATA length
         validateBufferLength(reader, 2, 'EUI48 RDATA length');
         const rdataLength = reader.uint16_t(true).toJSNumber();
 
+        if (rdataLength !== expected) {
+            throw new Error(
+                `${self.name} RDATA length must be ${expected} octets per RFC 7043 (got ${rdataLength})`);
+        }
+
         // Create bounded reader for RDATA payload
         const rdataReader = createBoundedReader(reader, rdataLength, 'EUI48 RDATA payload');
 
-        const mac = rdataReader.bytes(rdataLength);
+        const mac = rdataReader.bytes(expected);
 
         return [...mac].map(b => b.toString(16).padStart(2, '0')).join(':');
     }
@@ -58,9 +68,33 @@ export class EUI48 {
      * @param data - the MAC address string (colon-separated)
      */
     public static encode (writer: Writer, data: string): void {
+        const self = this as typeof EUI48;
+        const expected = self.EXPECTED_LENGTH;
+
         const temp = new Writer();
 
-        const mac = Buffer.from(data.split(':').map(b => parseInt(b, 16)));
+        // RFC 7043 §3.2 / §4.2: presentation form is two-digit hexadecimal
+        // groups separated by single-octet delimiters. Validate each part
+        // strictly so non-hex ('GG'), short ('0'), oversized ('100'), or
+        // negative ('-1') parts fail loud instead of silently writing 0
+        // (parseInt returns NaN, Buffer.from coerces NaN to 0).
+        const parts = data.split(':');
+
+        if (parts.length !== expected) {
+            throw new Error(
+                `${self.name} address must be ${expected} octets per RFC 7043 (got ${parts.length})`);
+        }
+
+        const mac = Buffer.alloc(expected);
+
+        for (let i = 0; i < expected; i++) {
+            if (!/^[0-9a-fA-F]{2}$/.test(parts[i])) {
+                throw new Error(
+                    `${self.name}: invalid hex octet "${parts[i]}" at position ${i} ` +
+                    'per RFC 7043 §3.2 (each part must be exactly two hex digits)');
+            }
+            mac[i] = parseInt(parts[i], 16);
+        }
 
         temp.bytes(mac);
 

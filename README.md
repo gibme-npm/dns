@@ -4,7 +4,7 @@
 [![NPM](https://img.shields.io/npm/v/@gibme/dns)](https://www.npmjs.com/package/@gibme/dns)
 [![License](https://img.shields.io/npm/l/@gibme/dns)](https://github.com/gibme-npm/dns/blob/master/LICENSE)
 
-TypeScript DNS packet encoder/decoder. Transports: UDP, TCP (with truncation fallback), DNS-over-TLS (DoT, RFC 7858), DNS-over-HTTPS (DoH, RFC 8484). 46+ record types including DNSSEC and SVCB/HTTPS. Multicast DNS protocol primitives — see [`@gibme/mdns`](https://www.npmjs.com/package/@gibme/mdns) for the multicast transport.
+TypeScript DNS packet encoder/decoder. Transports: UDP, TCP (with truncation fallback), DNS-over-TLS (DoT, RFC 7858), DNS-over-HTTPS (DoH, RFC 8484). 46+ record types including DNSSEC and SVCB/HTTPS. mDNS protocol primitives (`qu` / `flush` bits per RFC 6762); does not provide a multicast transport.
 
 ## Documentation
 
@@ -29,7 +29,7 @@ npm install @gibme/dns
 ## Features
 
 - **Transport protocols**: UDP, TCP, DoT (RFC 7858), DoH (RFC 8484)
-- **mDNS protocol primitives**: `qu` (unicast response) and `flush` (cache purge) bits per RFC 6762; multicast socket binding is provided by the sister package [`@gibme/mdns`](https://www.npmjs.com/package/@gibme/mdns)
+- **mDNS protocol primitives**: `qu` (unicast response) and `flush` (cache purge) bits per RFC 6762; this package provides protocol primitives only, not a multicast socket transport
 - **46 record type encoders** plus an `Unsupported` fallback for unknown types
 - **DNSSEC support**: DNSKEY, DS, RRSIG, NSEC, NSEC3, NSEC3PARAM, CDS, CDNSKEY
 - **RFC 1035 §8 mailbox encoding**: SOA `rname` and RP `mbox` round-trip correctly even when the local part contains `.` (e.g. `first.last@example.com`) and even when name compression points at a shared domain suffix
@@ -70,10 +70,13 @@ const [response, error] = await lookup(
         transport: 'udp',           // 'udp' | 'tcp' | 'dot' | 'doh' (default: 'udp')
         servername: 'cloudflare-dns.com', // SNI for DoT
         url: 'https://1.1.1.1/dns-query', // explicit DoH endpoint
-        method: 'POST'              // DoH HTTP method ('GET' | 'POST', default: 'POST')
+        method: 'POST',             // DoH HTTP method ('GET' | 'POST', default: 'POST')
+        tlsOptions: {}              // extra TLS options for dot/doh (e.g. ca, cert, key, pinning); rejectUnauthorized defaults to true
     }
 );
 ```
+
+The `dot` and `doh` transports set `rejectUnauthorized: true` explicitly, so `NODE_TLS_REJECT_UNAUTHORIZED=0` cannot silently downgrade either transport. Pass `tlsOptions: { rejectUnauthorized: false }` to opt out explicitly. Connection-derived fields (`host`/`hostname`, `port`, `path`, `servername`, ALPN, headers, method) are always controlled by `lookup` and ignore any overrides in `tlsOptions`.
 
 #### DNS over TLS (DoT)
 

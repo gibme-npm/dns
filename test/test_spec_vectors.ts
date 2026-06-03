@@ -348,16 +348,47 @@ describe('SVCB SvcParamKey wire-format length conformance ' +
 
     describe('key 0 mandatory: multiple of 2, non-empty, strictly increasing, ' +
         'no dupes, no self-ref per RFC 9460 §8', () => {
-        it('acceptsparameterLength=2 with value [3]', () => {
-            const wire = buildSvcbWire(1, 'svc.example.com', 0, Buffer.from([0x00, 0x03]));
+        it('acceptsparameterLength=2 with value [3] (key 3 present per §8)', () => {
+            // RFC 9460 §8 self-consistency: the mandatory list references key 3,
+            // so key 3 (port) MUST also be present in the RR. Build via the
+            // encoder so the wire is §8-conformant, then decode and assert the
+            // stride-2 mandatory list survives the round-trip.
+            const wire = new Packet({
+                id: 1,
+                type: 1,
+                questions: [{ type: 'SVCB', name: 'example.com' }],
+                answers: [{
+                    type: 'SVCB',
+                    name: 'example.com',
+                    ttl: 0,
+                    data: { priority: 1, target: 'svc.example.com', parameters: { 0: [3], 3: [443] } }
+                }],
+                authorities: [],
+                additionals: []
+            }).buffer;
             const decoded = new Packet(wire);
             const data = decoded.answers[0].data as { parameters: Record<number, unknown[]> };
             assert.deepStrictEqual(data.parameters[0], [3]);
         });
 
-        it('acceptsparameterLength=4 with values [1, 3]', () => {
-            const wire = buildSvcbWire(1, 'svc.example.com', 0,
-                Buffer.from([0x00, 0x01, 0x00, 0x03]));
+        it('acceptsparameterLength=4 with values [1, 3] (keys 1 and 3 present per §8)', () => {
+            const wire = new Packet({
+                id: 1,
+                type: 1,
+                questions: [{ type: 'SVCB', name: 'example.com' }],
+                answers: [{
+                    type: 'SVCB',
+                    name: 'example.com',
+                    ttl: 0,
+                    data: {
+                        priority: 1,
+                        target: 'svc.example.com',
+                        parameters: { 0: [1, 3], 1: ['h2'], 3: [443] }
+                    }
+                }],
+                authorities: [],
+                additionals: []
+            }).buffer;
             const decoded = new Packet(wire);
             const data = decoded.answers[0].data as { parameters: Record<number, unknown[]> };
             assert.deepStrictEqual(data.parameters[0], [1, 3]);

@@ -2589,6 +2589,16 @@ describe('SVCB encoder RFC 9460 / 9461 emit-side conformance', () => {
         it('accepts[1, 3, 7] (strictly increasing, no self-ref)', () => {
             assert.doesNotThrow(buildPacketWithParams({ 0: [1, 3, 7], 1: ['h2'], 3: [443], 7: ['/q'] }));
         });
+
+        it('rejects[3] when listed key 3 is absent (RFC 9460 §8)', () => {
+            // mandatory lists key 3 but no port (key 3) SvcParam is present.
+            assert.throws(buildPacketWithParams({ 0: [3] }),
+                /lists key 3 which is not present.*RFC 9460 §8/);
+        });
+
+        it('accepts[3] when key 3 (port) is present', () => {
+            assert.doesNotThrow(buildPacketWithParams({ 0: [3], 3: [443] }));
+        });
     });
 
     describe('key 1 alpn: §7.1.1 at least one', () => {
@@ -4727,6 +4737,14 @@ describe('SVCB decoder wire-length conformance (RFC 9460 §7.2 / §7.3 / §8)', 
                 [0x00, 0x00, 0x00, 0x02, 0x00, 0x00]);
             assert.throws(() => new Packet(buf), /MUST NOT include itself.*RFC 9460 §8/);
         });
+
+        it('decoder rejects a mandatory list referencing an absent key (RFC 9460 §8)', () => {
+            // mandatory=[3] but the RR carries no port (key 3) SvcParam.
+            // RFC 9460 §8: "listed keys MUST also appear in the SvcParams."
+            const buf = buildSvcbResponse([0x00, 0x00, 0x00, 0x02, 0x00, 0x03]);
+            assert.throws(() => new Packet(buf),
+                /lists key 3 which is not present.*RFC 9460 §8/);
+        });
     });
 });
 
@@ -5323,5 +5341,95 @@ describe('Name encoder rejects empty mailbox local-part (RFC 1035 §3.1 / §8)',
         const data = decoded.answers[0].data as { mbox: string; txt: string };
         assert.strictEqual(data.mbox, 'admin@example.com');
         assert.strictEqual(data.txt, 'info.example.com');
+    });
+});
+
+describe('HTTPS shares the SVCB §8 mandatory-presence rule (RFC 9460 §8)', () => {
+    // HTTPS (type 65) delegates wholly to the SVCB codec, so the RFC 9460 §8
+    // self-consistency rule ("listed keys MUST also appear in the SvcParams")
+    // must fire for HTTPS as well as SVCB.
+    const buildHttps = (parameters: Record<number, unknown[]>) => () => new Packet({
+        id: 1,
+        type: 1,
+        questions: [{ type: 'HTTPS', name: 'example.com' }],
+        answers: [{
+            type: 'HTTPS',
+            name: 'example.com',
+            ttl: 0,
+            data: { priority: 1, target: 'svc.example.com', parameters }
+        }],
+        authorities: [],
+        additionals: []
+    }).buffer;
+
+    it('rejects an HTTPS mandatory list referencing an absent key (RFC 9460 §8)', () => {
+        assert.throws(buildHttps({ 0: [1] }),
+            /lists key 1 which is not present.*RFC 9460 §8/);
+    });
+
+    it('round-trips an HTTPS record whose mandatory key is present', () => {
+        const wire = buildHttps({ 0: [1], 1: ['h2'] })();
+        const decoded = new Packet(wire);
+        const data = decoded.answers[0].data as { parameters: Record<number, unknown[]> };
+        assert.deepStrictEqual(data.parameters[0], [1]);
+        assert.deepStrictEqual(data.parameters[1], ['h2']);
+    });
+});
+
+describe('Name decoder compression-pointer safety (RFC 1035 §4.1.4)', () => {
+    // The name decoder defends against the classic DNS compression-pointer
+    // hazards with three independent guards: a visited-offset Set (cyclic
+    // detection), DNS_MAX_POINTER_DEPTH=16 (depth bound), and backward-only +
+    // in-bounds validatePointerOffset. These tests lock that contract.
+
+    it('rejects a cyclic compression pointer (revisited offset)', () => {
+        // [len=1 'a'][pointer -> offset 0]. Decoding 'a' then following the
+        // pointer back to offset 0 re-enters an already-visited offset.
+        const buf = Buffer.from([0x01, 0x61, 0xC0, 0x00]);
+        assert.throws(() => Name.decode(new Reader(buf)),
+            /cyclic compression pointer/i);
+    });
+
+    it('rejects a pointer chain deeper than DNS_MAX_POINTER_DEPTH (16)', () => {
+        // 0x00 terminator at offset 0, then a chain of 18 backward pointers:
+        // pointer_k at offset (2k-1) points to offset (2k-3); pointer_1 -> 0.
+        // All offsets are distinct, so the depth guard (not the cyclic guard)
+        // fires when the chain is followed from the top pointer down.
+        const SIZE = 18;
+        const buf = Buffer.alloc(1 + SIZE * 2);
+        buf[0] = 0x00;
+        for (let k = 1; k <= SIZE; k++) {
+            const off = 2 * k - 1;
+            const target = k === 1 ? 0 : 2 * k - 3;
+            buf[off] = 0xC0 | ((target >> 8) & 0x3F);
+            buf[off + 1] = target & 0xFF;
+        }
+        const reader = new Reader(buf);
+        reader.reset(2 * SIZE - 1); // enter at the top (deepest) pointer
+        assert.throws(() => Name.decode(reader),
+            /compression depth exceeded|max 16/i);
+    });
+
+    it('handles a pointer into the 12-byte header without crashing or looping', () => {
+        // Characterizes the audit's I-2 observation: the decoder permits a
+        // backward pointer that targets the header (more lenient than RFC 1035
+        // §4.1.4 intent) but it stays bounded. The question name is a pointer
+        // to offset 6 (ANCOUNT high byte = 0x00 here), which decodes as the
+        // root (empty) name rather than crashing or looping.
+        const buf = Buffer.from([
+            0x00, 0x01, // id
+            0x00, 0x00, // flags
+            0x00, 0x01, // QDCOUNT = 1
+            0x00, 0x00, // ANCOUNT = 0 (offset 6 = 0x00)
+            0x00, 0x00, // NSCOUNT = 0
+            0x00, 0x00, // ARCOUNT = 0
+            0xC0, 0x06, // qname: pointer -> offset 6
+            0x00, 0x01, // qtype = A
+            0x00, 0x01 // qclass = IN
+        ]);
+        let packet: Packet | undefined;
+        assert.doesNotThrow(() => { packet = new Packet(buf); });
+        assert.strictEqual(packet!.questions.length, 1);
+        assert.strictEqual(packet!.questions[0].name, '');
     });
 });

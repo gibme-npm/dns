@@ -240,6 +240,22 @@ export class SVCB {
             validateNonNegativeLength(remainingLength, `SVCB after parameter ${key}`);
         }
 
+        // RFC 9460 §8 self-consistency: every key listed in the mandatory
+        // (SvcParamKey 0) value-list MUST also appear as a present SvcParam in
+        // this RR. Key 0 self-reference is already rejected inside the loop, so
+        // a listed id never legitimately equals 0 here; presence-flag keys 2/8
+        // are stored as [undefined] and so correctly register as present.
+        const mandatory = parameters[0] as number[] | undefined;
+        if (mandatory) {
+            for (const listed of mandatory) {
+                if (parameters[listed] === undefined) {
+                    throw new Error(
+                        `SVCB SvcParamKey 0 (mandatory) lists key ${listed} which is not ` +
+                        'present in the SvcParams per RFC 9460 §8');
+                }
+            }
+        }
+
         return {
             priority,
             target,
@@ -314,6 +330,14 @@ export class SVCB {
                                 'SVCB SvcParamKey 0 (mandatory) value list MUST be ' +
                                 'strictly increasing with no duplicates per RFC 9460 §8 ' +
                                 `(got ${values[i - 1]} then ${v})`);
+                        }
+                        // RFC 9460 §8 self-consistency: each listed key MUST also
+                        // appear as a present SvcParam in this RR. `keys` is the
+                        // sorted list of present SvcParamKeys; v is never 0 here.
+                        if (!keys.includes(v)) {
+                            throw new Error(
+                                `SVCB SvcParamKey 0 (mandatory) lists key ${v} which is not ` +
+                                'present in the SvcParams per RFC 9460 §8');
                         }
                     }
                     break;

@@ -208,7 +208,7 @@ export class Packet {
             } catch (error) {
                 // Wrap parsing errors with context
                 if (error instanceof Error) {
-                    throw new Error(`Failed to parse DNS packet: ${error.message}`);
+                    throw new Error(`Failed to parse DNS packet: ${error.message}`, { cause: error });
                 }
                 throw error;
             }

@@ -18,7 +18,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-/* eslint-disable @typescript-eslint/no-unused-vars, no-new */
+/* eslint-disable @typescript-eslint/no-unused-vars */
 
 import { before, describe, it } from 'node:test';
 import {
@@ -41,7 +41,7 @@ import { Address4, Address6 } from 'ip-address';
 import assert from 'assert';
 import { walkName, findRdataStart, buildAnswerWire } from './test_utils';
 
-config();
+config({ quiet: true });
 
 const NAMESERVER = process.env.NAME_SERVER || '8.8.8.8';
 
@@ -4976,7 +4976,7 @@ describe('Wire-name total length (RFC 1035 §2.3.4)', () => {
         qnameBuf[p++] = 60;
         qnameBuf.write(labelD, p, 'utf8');
         p += 60;
-        qnameBuf[p++] = 0;
+        qnameBuf[p] = 0;
         const qnameOffset = head.length;
 
         const qtail = Buffer.alloc(4);
